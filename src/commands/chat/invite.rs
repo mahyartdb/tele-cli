@@ -21,18 +21,43 @@ pub(crate) enum InviteMode {
 }
 
 pub(crate) fn validate_invite_link(input: &str) -> TeleResult<()> {
-    if grammers_client::Client::parse_invite_link(input).is_some() || is_bare_invite_hash(input) {
+    let parsed_hash = grammers_client::Client::parse_invite_link(input);
+    if parsed_hash.as_deref().is_some_and(|hash| !hash.is_empty()) || is_bare_invite_hash(input) {
         return Ok(());
+    }
+    if parsed_hash.is_some() {
+        return Err(TeleError::Usage(format!(
+            "invite link \"{input}\" carries no hash"
+        )));
     }
     Err(TeleError::Usage(format!(
         "not a valid invite link or chat target: \"{input}\""
     )))
 }
 
+pub(crate) fn validate_join_target(input: &str) -> TeleResult<()> {
+    let normalized = normalize_invite_link(input);
+    let parsed_hash = grammers_client::Client::parse_invite_link(&normalized);
+    if parsed_hash.as_deref().is_some_and(|hash| !hash.is_empty()) {
+        return Ok(());
+    }
+    if parsed_hash.is_some() {
+        return Err(TeleError::Usage(format!(
+            "invite link \"{input}\" carries no hash"
+        )));
+    }
+    if is_bare_invite_hash(input) {
+        return Ok(());
+    }
+    crate::chat_target::ChatTarget::parse_flag(input, "chat").map(|_| ())
+}
+
 pub(crate) fn normalize_invite_link(input: &str) -> String {
     let t = input.trim();
     if t.starts_with("t.me/") || t.starts_with("telegram.me/") {
         format!("https://{t}")
+    } else if is_bare_invite_hash(t) {
+        format!("https://t.me/{t}")
     } else {
         t.to_string()
     }

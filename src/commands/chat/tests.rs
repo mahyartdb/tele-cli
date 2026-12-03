@@ -127,7 +127,11 @@ fn normalize_invite_link_prepends_scheme() {
         normalize_invite_link("https://t.me/+abc123"),
         "https://t.me/+abc123"
     );
-    assert_eq!(normalize_invite_link("+abc123"), "+abc123");
+    assert_eq!(
+        normalize_invite_link("+abc123"),
+        "https://t.me/+abc123",
+        "a bare +hash is an invite link form and must normalize"
+    );
     assert_eq!(
         normalize_invite_link("  t.me/+abc123  "),
         "https://t.me/+abc123"
@@ -4629,4 +4633,288 @@ mod chat_serve_tests {
         assert_eq!(row["view_messages"], serde_json::json!(true));
         assert!(row["until_date"].is_string());
     }
+}
+
+fn kick_args(ban: bool, duration: Option<&str>, rights: Option<&str>) -> KickArgs {
+    KickArgs {
+        chat: "@c".to_string(),
+        user: "@u".to_string(),
+        ban,
+        duration: duration.map(str::to_string),
+        rights: rights.map(str::to_string),
+    }
+}
+
+fn admin_args(
+    promote: bool,
+    demote: bool,
+    title: Option<&str>,
+    preset: Option<&str>,
+    rights: Option<&str>,
+) -> AdminArgs {
+    AdminArgs {
+        chat: "@c".to_string(),
+        user: "@u".to_string(),
+        promote,
+        demote,
+        title: title.map(str::to_string),
+        preset: preset.map(str::to_string),
+        rights: rights.map(str::to_string),
+    }
+}
+
+fn cells(rows: &[Vec<String>], i: usize) -> Vec<&str> {
+    rows[i].iter().map(String::as_str).collect()
+}
+
+#[test]
+fn kick_refuses_ban_combined_with_view_messages_true() {
+    let err = validate_kick(&kick_args(true, None, Some("view_messages:true"))).unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(ref m) if m.contains("view_messages:true")),
+        "{err:?}"
+    );
+    let err = validate_kick(&kick_args(
+        true,
+        Some("60"),
+        Some("send_stickers:false,view_messages:true"),
+    ))
+    .unwrap_err();
+    assert!(matches!(err, TeleError::Usage(_)));
+    assert!(validate_kick(&kick_args(true, None, Some("view_messages:false"))).is_ok());
+    assert!(validate_kick(&kick_args(false, None, Some("view_messages:true"))).is_ok());
+}
+
+#[test]
+fn banned_rights_csv_duplicate_entries_keep_the_last_value() {
+    let entries =
+        parse_banned_rights_csv("send_messages:false,send_stickers:true,send_messages:true")
+            .unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            ("send_messages".to_string(), true),
+            ("send_stickers".to_string(), true)
+        ]
+    );
+    let v = ban_result("@c", "@u", false, None, &entries);
+    assert_eq!(v["restricted"], serde_json::json!([]));
+}
+
+#[test]
+fn kick_refuses_rights_that_parse_to_nothing() {
+    for rights in [" , ", ",", "  "] {
+        let err = validate_kick(&kick_args(false, Some("60"), Some(rights))).unwrap_err();
+        assert!(
+            matches!(err, TeleError::Usage(ref m) if m.contains("--rights")),
+            "for {rights:?}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn admin_title_caps_utf16_units_and_demote_takes_no_title() {
+    assert!(validate_admin(&admin_args(
+        true,
+        false,
+        Some("0123456789abcdef"),
+        None,
+        None
+    ))
+    .is_ok());
+    let err = validate_admin(&admin_args(
+        true,
+        false,
+        Some("0123456789abcdefg"),
+        None,
+        None,
+    ))
+    .unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(ref m) if m.contains("16")),
+        "{err:?}"
+    );
+    let nine_emoji = "😀".repeat(9);
+    let eight_emoji = "😀".repeat(8);
+    let err = validate_admin(&admin_args(true, false, Some(&nine_emoji), None, None)).unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(_)),
+        "9 emoji = 18 UTF-16 units: {err:?}"
+    );
+    assert!(validate_admin(&admin_args(true, false, Some(&eight_emoji), None, None)).is_ok());
+    let err = validate_admin(&admin_args(true, false, Some("  "), None, None)).unwrap_err();
+    assert!(matches!(err, TeleError::Usage(_)));
+    let err = validate_admin(&admin_args(false, true, Some("Mod"), None, None)).unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(ref m) if m.contains("--title")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn admin_dry_run_payload_echoes_preset_rights_and_title() {
+    let args = admin_args(true, false, Some("Mod"), Some("moderator"), None);
+    let rights = resolve_admin_rights(&args).unwrap();
+    let data = admin_dry_run_payload("would", &args, &rights);
+    assert_eq!(data["preset"], serde_json::json!("moderator"));
+    assert_eq!(data["title"], serde_json::json!("Mod"));
+    assert_eq!(
+        data["granted"],
+        serde_json::json!(["delete", "ban", "invite", "pin", "manage_topics"])
+    );
+
+    let args = admin_args(true, false, None, None, Some("pin"));
+    let rights = resolve_admin_rights(&args).unwrap();
+    let data = admin_dry_run_payload("would", &args, &rights);
+    assert_eq!(data["rights"], serde_json::json!(["pin"]));
+    assert_eq!(data["granted"], serde_json::json!(["pin"]));
+    assert!(data.get("preset").is_none());
+    assert!(data.get("title").is_none());
+
+    let args = admin_args(false, true, None, None, None);
+    let rights = resolve_admin_rights(&args).unwrap();
+    let data = admin_dry_run_payload("would", &args, &rights);
+    assert!(
+        data.get("granted").is_none(),
+        "a demotion grants nothing; the key is omitted: {data}"
+    );
+}
+
+#[test]
+fn slow_mode_accepts_only_telegrams_set() {
+    for secs in ["0", "10", "30", "60", "300", "900", "3600", "off"] {
+        assert!(parse_slow_mode(Some(secs)).is_ok(), "{secs} should pass");
+    }
+    for secs in ["7", "5", "120", "3601", "-1", "abc"] {
+        let err = parse_slow_mode(Some(secs)).unwrap_err();
+        assert!(
+            matches!(err, TeleError::Usage(_)),
+            "{secs} should be refused"
+        );
+    }
+}
+
+#[test]
+fn validate_invite_link_refuses_an_empty_hash() {
+    for link in [
+        "https://t.me/joinchat/",
+        "https://t.me/+",
+        "http://t.me/joinchat/",
+        "https://t.me/joinchat/?start=1",
+    ] {
+        let err = validate_invite_link(link).unwrap_err();
+        assert!(
+            matches!(err, TeleError::Usage(ref m) if m.contains("no hash")),
+            "for {link}: {err:?}"
+        );
+    }
+    assert!(validate_invite_link("https://t.me/joinchat/abc").is_ok());
+}
+
+#[test]
+fn join_target_accepts_joinchat_links_and_still_rejects_garbage() {
+    for target in [
+        "https://t.me/joinchat/XyZ_-9",
+        "t.me/joinchat/XyZ_-9",
+        "+XyZ_-9",
+        "@durov",
+        "https://t.me/+XyZ_-9",
+    ] {
+        assert!(validate_join_target(target).is_ok(), "for {target}");
+    }
+    for target in ["", "https://t.me/joinchat/", "t.me/"] {
+        assert!(
+            matches!(validate_join_target(target), Err(TeleError::Usage(_))),
+            "for {target}"
+        );
+    }
+}
+
+#[test]
+fn create_validates_title_and_group_description() {
+    let mut args = create_args("supergroup");
+    args.title = "  ".to_string();
+    assert!(matches!(validate_create(&args), Err(TeleError::Usage(_))));
+    args.title = "😀".repeat(65);
+    assert!(
+        matches!(validate_create(&args), Err(TeleError::Usage(_))),
+        "65 emoji = 130 UTF-16 units"
+    );
+    args.title = "😀".repeat(64);
+    assert!(validate_create(&args).is_ok());
+
+    let args = create_args("group");
+    assert!(validate_create(&args).is_ok());
+    let err = validate_create(&CreateArgs {
+        description: Some("d".to_string()),
+        ..args
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(ref m) if m.contains("--description")),
+        "{err:?}"
+    );
+
+    let mut args = create_args("group");
+    args.forum = true;
+    assert!(matches!(validate_create(&args), Err(TeleError::Usage(_))));
+}
+
+#[test]
+fn create_cli_and_serve_dry_run_echo_the_same_fields() {
+    let args = CreateArgs {
+        title: "t".to_string(),
+        description: Some("d".to_string()),
+        kind: "supergroup".to_string(),
+        forum: true,
+    };
+    let data = create_serve_dry_run(&args).unwrap();
+    assert_eq!(data["kind"], serde_json::json!("supergroup"));
+    assert_eq!(data["forum"], serde_json::json!(true));
+    assert_eq!(data["description"], serde_json::json!("d"));
+}
+
+#[test]
+fn settings_and_permissions_render_human_rows() {
+    let row = serde_json::json!({"chat": "@c", "slow_mode": 30, "noforwards": true, "signatures": null, "pre_history_hidden": false, "join_request": null, "linked_chat_id": null});
+    let rows = settings_table_rows(&row);
+    assert_eq!(cells(&rows, 0), vec!["slow_mode", "30"]);
+    assert_eq!(cells(&rows, 1), vec!["noforwards", "on"]);
+    assert_eq!(cells(&rows, 2), vec!["signatures", "unknown"]);
+    assert_eq!(cells(&rows, 3), vec!["pre_history_hidden", "off"]);
+
+    let row = serde_json::json!({"role": "admin", "rank": "Mod", "admin_rights": {"pin_messages": true, "ban_users": false, "other": false}});
+    let rows = permissions_table_rows(&row);
+    assert_eq!(cells(&rows, 0), vec!["role", "admin"]);
+    assert_eq!(cells(&rows, 1), vec!["rank", "Mod"]);
+    assert_eq!(cells(&rows, 2), vec!["admin_rights", "pin_messages"]);
+
+    let row = serde_json::json!({"role": "member", "detail": "basic groups expose the role only"});
+    let rows = permissions_table_rows(&row);
+    assert_eq!(cells(&rows, 0), vec!["role", "member"]);
+    assert_eq!(
+        cells(&rows, 1),
+        vec!["detail", "basic groups expose the role only"]
+    );
+}
+
+#[test]
+fn reject_admin_subset_on_basic_refuses_rights_on_basic_groups_only() {
+    let client = offline_client();
+    let basic = grammers_client::peer::Peer::Group(grammers_client::peer::Group::from_raw(
+        &client,
+        tl::enums::Chat::Empty(tl::types::ChatEmpty { id: 1 }),
+    ));
+    let supergroup =
+        grammers_client::peer::Peer::Channel(grammers_client::peer::Channel::from_raw(
+            &client,
+            tl::enums::Chat::Channel(preview_channel(2, "c")),
+        ));
+    let err = reject_admin_subset_on_basic(&basic, true).unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(ref m) if m.contains("full admin")),
+        "{err:?}"
+    );
+    assert!(reject_admin_subset_on_basic(&supergroup, true).is_ok());
+    assert!(reject_admin_subset_on_basic(&basic, false).is_ok());
 }

@@ -359,7 +359,7 @@ pub(crate) fn kick_dry_run_payload(would: &str, plan: &KickPlan) -> serde_json::
 }
 
 pub(crate) fn parse_banned_rights_csv(csv: &str) -> TeleResult<Vec<(String, bool)>> {
-    let mut out = Vec::new();
+    let mut out: Vec<(String, bool)> = Vec::new();
     for part in csv.split(',') {
         let part = part.trim();
         if part.is_empty() {
@@ -386,7 +386,10 @@ pub(crate) fn parse_banned_rights_csv(csv: &str) -> TeleResult<Vec<(String, bool
                 )))
             }
         };
-        out.push((name.to_string(), allowed));
+        match out.iter_mut().find(|(right, _)| right.as_str() == name) {
+            Some(entry) => entry.1 = allowed,
+            None => out.push((name.to_string(), allowed)),
+        }
     }
     Ok(out)
 }
@@ -412,20 +415,50 @@ pub(crate) fn reject_duration_on_basic(
     Ok(())
 }
 
+pub(crate) fn reject_admin_subset_on_basic(
+    peer: &grammers_client::peer::Peer,
+    promote_with_subset: bool,
+) -> TeleResult<()> {
+    if promote_with_subset
+        && matches!(peer, grammers_client::peer::Peer::Group(_))
+        && !entities::is_channel(peer)
+    {
+        return Err(TeleError::Usage(
+            "--rights/--preset are not supported on basic groups: basic groups only support full admin, so re-run without them".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_kick(args: &KickArgs) -> TeleResult<KickPlan> {
     crate::chat_target::ChatTarget::parse_flag(&args.chat, "chat")?;
     crate::chat_target::ChatTarget::parse_flag(&args.user, "user")?;
-    let has_duration = args.duration.is_some();
-    if has_duration && !args.ban && args.rights.is_none() {
+    let rights_entries = match &args.rights {
+        Some(csv) => {
+            let entries = parse_banned_rights_csv(csv)?;
+            if entries.is_empty() {
+                return Err(TeleError::Usage(
+                    "--rights must name at least one right:true|false pair".to_string(),
+                ));
+            }
+            entries
+        }
+        None => Vec::new(),
+    };
+    if args.duration.is_some() && !args.ban && rights_entries.is_empty() {
         return Err(TeleError::Usage(
             "--duration requires --ban or --rights".to_string(),
         ));
     }
     let until_secs = parse_ban_duration(args.duration.as_deref())?;
-    let rights_entries = match &args.rights {
-        Some(csv) => parse_banned_rights_csv(csv)?,
-        None => Vec::new(),
-    };
+    let allows_view_messages = rights_entries
+        .iter()
+        .any(|(right, allowed)| right == "view_messages" && *allowed);
+    if args.ban && allows_view_messages {
+        return Err(TeleError::Usage(
+            "--ban conflicts with view_messages:true: --ban denies view_messages, so drop the explicit view_messages entry or pass view_messages:false".to_string(),
+        ));
+    }
     Ok(KickPlan {
         until_secs,
         rights_entries,
@@ -468,12 +501,23 @@ pub(crate) async fn kick(args: KickArgs, flags: &GlobalFlags) -> TeleResult<i32>
                 .await
                 .map_err(tele_invocation)?;
             if !ban && plan.rights_entries.is_empty() && until_secs.is_none() {
+                // On a channel or supergroup grammers' kick is two RPCs: a
+                // 60 s timed ban, then a bare unban that replaces the
+                // participant's other restrictions with the chat defaults.
+                let is_channel = entities::is_channel(&chat);
+                if is_channel {
+                    guard.rate_limiter.acquire().await;
+                }
                 guard
                     .client
                     .kick_participant(chat_ref, user_ref)
                     .await
                     .map_err(tele_invocation)?;
-                return Ok(serde_json::json!({"chat": target, "user": user, "kicked": true}));
+                let mut data = serde_json::json!({"chat": target, "user": user, "kicked": true});
+                if is_channel {
+                    data["note"] = serde_json::json!("kick lifts any existing ban or restriction on this user; use --ban to deny view_messages");
+                }
+                return Ok(data);
             }
             reject_duration_on_basic(&chat, until_secs)?;
             let until_date = kick_until_date(&plan);
@@ -574,6 +618,8 @@ pub(crate) fn ban_result(
     data
 }
 
+pub(crate) const ADMIN_RANK_MAX_UTF16: usize = 16;
+
 pub(crate) fn validate_admin(args: &AdminArgs) -> TeleResult<()> {
     crate::chat_target::ChatTarget::parse_flag(&args.chat, "chat")?;
     crate::chat_target::ChatTarget::parse_flag(&args.user, "user")?;
@@ -599,6 +645,19 @@ pub(crate) fn validate_admin(args: &AdminArgs) -> TeleResult<()> {
             "--demote revokes all admin rights and takes no --preset/--rights".to_string(),
         ));
     }
+    if args.demote && args.title.is_some() {
+        return Err(TeleError::Usage(
+            "--demote takes no --title: the rank applies to admins only".to_string(),
+        ));
+    }
+    if let Some(title) = &args.title {
+        let units = title.trim().encode_utf16().count();
+        if units == 0 || units > ADMIN_RANK_MAX_UTF16 {
+            return Err(TeleError::Usage(format!(
+                "--title must be 1-{ADMIN_RANK_MAX_UTF16} UTF-16 units (Telegram's admin rank cap)"
+            )));
+        }
+    }
     if let Some(preset) = &args.preset {
         if preset != "moderator" && preset != "editor" && preset != "admin" {
             return Err(TeleError::Usage(format!(
@@ -618,6 +677,58 @@ pub(crate) fn validate_admin(args: &AdminArgs) -> TeleResult<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn admin_dry_run_payload(
+    would: &str,
+    args: &AdminArgs,
+    rights: &AdminRights,
+) -> serde_json::Value {
+    let mut data = serde_json::json!({ "would": would });
+    if let Some(preset) = &args.preset {
+        data["preset"] = serde_json::json!(preset);
+    }
+    if let Some(rights_csv) = &args.rights {
+        data["rights"] = serde_json::json!(rights_csv
+            .split(',')
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .collect::<Vec<_>>());
+    }
+    if let Some(title) = &args.title {
+        data["title"] = serde_json::json!(title.trim());
+    }
+    if !args.demote {
+        data["granted"] = serde_json::json!(granted_right_names(rights));
+    }
+    data
+}
+
+pub(crate) fn granted_right_names(rights: &AdminRights) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    let mut push = |on: bool, name: &'static str| {
+        if on {
+            names.push(name);
+        }
+    };
+    push(rights.change_info, "change_info");
+    push(rights.post_messages, "post");
+    push(rights.edit_messages, "edit");
+    push(rights.delete_messages, "delete");
+    push(rights.ban_users, "ban");
+    push(rights.invite_users, "invite");
+    push(rights.pin_messages, "pin");
+    push(rights.add_admins, "add_admins");
+    push(rights.manage_call, "manage_call");
+    push(rights.anonymous, "anonymous");
+    push(rights.other, "other");
+    push(rights.manage_topics, "manage_topics");
+    push(rights.post_stories, "post_stories");
+    push(rights.edit_stories, "edit_stories");
+    push(rights.delete_stories, "delete_stories");
+    push(rights.manage_direct_messages, "manage_direct_messages");
+    push(rights.manage_ranks, "manage_ranks");
+    names
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -814,15 +925,20 @@ pub(crate) async fn admin(args: AdminArgs, flags: &GlobalFlags) -> TeleResult<i3
         let target = args.chat.clone();
         let user = args.user.clone();
         let title = args.title.clone();
+        let subset_promote = args.promote && (args.preset.is_some() || args.rights.is_some());
+        let mut dry_run_data = admin_dry_run_payload(
+            &format!("change admin status of user {user} in chat {target}"),
+            &args,
+            &rights,
+        );
+        dry_run_data["dry_run"] = serde_json::json!(true);
+        dry_run_data["chat"] = serde_json::json!(target);
+        dry_run_data["user"] = serde_json::json!(user);
+        dry_run_data["promote"] = serde_json::json!(promote);
+        dry_run_data["demote"] = serde_json::json!(demote);
         Box::pin(async move {
             if dry_run {
-                return Ok(serde_json::json!({
-                    "dry_run": true,
-                    "chat": target,
-                    "user": user,
-                    "promote": promote,
-                    "demote": demote,
-                    "would": format!("change admin status of user {user} in chat {target}")}));
+                return Ok(dry_run_data);
             }
             let guard =
                 ClientGuard::connect(&name, creds_api_id()?, config_path.as_deref()).await?;
@@ -865,6 +981,7 @@ pub(crate) async fn admin(args: AdminArgs, flags: &GlobalFlags) -> TeleResult<i3
             let user_ref = entities::peer_ref(&user_peer)
                 .await
                 .map_err(tele_invocation)?;
+            reject_admin_subset_on_basic(&chat, subset_promote)?;
             let mut builder = guard.client.set_admin_rights(chat_ref, user_ref);
             builder = builder
                 .change_info(rights.change_info)
@@ -1082,6 +1199,9 @@ pub(crate) async fn permissions(args: PermissionsArgs, flags: &GlobalFlags) -> T
     crate::executor::require_explicit_selection("chat permissions", flags)?;
     let config_path = flags.config_path.clone();
     let dry_run = flags.dry_run;
+    let json = flags.json;
+    let jsonl = flags.jsonl;
+    let multi = crate::executor::select_accounts(flags)?.len() > 1;
     let envelope = crate::executor::run_fanout(flags, move |name| {
         let config_path = config_path.clone();
         let args = args.clone();
@@ -1096,9 +1216,53 @@ pub(crate) async fn permissions(args: PermissionsArgs, flags: &GlobalFlags) -> T
             )
             .await?;
             crate::client::authorize(&guard.client).await?;
-            permissions_core(&guard.shares(), PermissionsParams::from(&args)).await
+            let row = permissions_core(&guard.shares(), PermissionsParams::from(&args)).await?;
+            if !output::machine_mode(json, jsonl) {
+                output::print_account_table(
+                    &name,
+                    multi,
+                    &["field", "value"],
+                    &permissions_table_rows(&row),
+                )?;
+            }
+            Ok(row)
         })
     })
     .await?;
     crate::executor::finish(flags, &envelope)
+}
+
+pub(crate) fn permissions_table_rows(row: &serde_json::Value) -> Vec<Vec<String>> {
+    let cell = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let mut rows = Vec::new();
+    for key in ["role", "rank", "can_edit", "promoted_by", "kicked_by"] {
+        if let Some(v) = row.get(key) {
+            rows.push(vec![key.to_string(), cell(v)]);
+        }
+    }
+    for key in ["admin_rights", "banned_rights"] {
+        let Some(obj) = row.get(key).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let on: Vec<&str> = obj
+            .iter()
+            .filter(|(_, v)| v.as_bool() == Some(true))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        rows.push(vec![
+            key.to_string(),
+            if on.is_empty() {
+                "none".into()
+            } else {
+                on.join(",")
+            },
+        ]);
+    }
+    if let Some(detail) = row["detail"].as_str() {
+        rows.push(vec!["detail".to_string(), detail.to_string()]);
+    }
+    rows
 }

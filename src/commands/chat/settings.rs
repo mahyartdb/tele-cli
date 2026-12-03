@@ -19,6 +19,8 @@ pub(crate) fn parse_on_off(value: Option<&str>) -> TeleResult<Option<bool>> {
     }
 }
 
+pub(crate) const SLOW_MODE_ALLOWED_SECS: &[i64] = &[0, 10, 30, 60, 300, 900, 3600];
+
 pub(crate) fn parse_slow_mode(value: Option<&str>) -> TeleResult<Option<i32>> {
     match value {
         None => Ok(None),
@@ -27,10 +29,15 @@ pub(crate) fn parse_slow_mode(value: Option<&str>) -> TeleResult<Option<i32>> {
             let secs: i64 = raw.parse().map_err(|_| {
                 TeleError::Usage(format!("invalid --slow-mode '{raw}': use seconds or 'off'"))
             })?;
-            if !(0..=3600).contains(&secs) {
-                return Err(TeleError::Usage(
-                    "--slow-mode must be between 0 and 3600 seconds, or 'off'".to_string(),
-                ));
+            if !SLOW_MODE_ALLOWED_SECS.contains(&secs) {
+                return Err(TeleError::Usage(format!(
+                    "--slow-mode must be one of {} seconds, or 'off'",
+                    SLOW_MODE_ALLOWED_SECS
+                        .iter()
+                        .map(i64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )));
             }
             Ok(Some(secs as i32))
         }
@@ -65,6 +72,9 @@ pub(crate) async fn settings(args: SettingsArgs, flags: &GlobalFlags) -> TeleRes
     validate_settings(&args)?;
     let config_path = flags.config_path.clone();
     let dry_run = flags.dry_run;
+    let json = flags.json;
+    let jsonl = flags.jsonl;
+    let multi = crate::executor::select_accounts(flags)?.len() > 1;
     let slow_mode = parse_slow_mode(args.slow_mode.as_deref())?;
     let signatures = parse_on_off(args.signatures.as_deref())?;
     let pre_history = parse_on_off(args.pre_history.as_deref())?;
@@ -208,18 +218,46 @@ pub(crate) async fn settings(args: SettingsArgs, flags: &GlobalFlags) -> TeleRes
                 }
             };
             let channel = channel_from_chats(&full.chats, full_chat.id);
-            Ok(serde_json::json!({
+            let row = serde_json::json!({
                 "chat": target,
                 "slow_mode": full_chat.slowmode_seconds.unwrap_or(0),
                 "noforwards": channel.map(|c| c.noforwards),
                 "signatures": channel.map(|c| c.signatures),
                 "pre_history_hidden": full_chat.hidden_prehistory,
                 "join_request": channel.map(|c| c.join_request),
-                "linked_chat_id": full_chat.linked_chat_id}))
+                "linked_chat_id": full_chat.linked_chat_id});
+            if !output::machine_mode(json, jsonl) {
+                output::print_account_table(
+                    &name,
+                    multi,
+                    &["setting", "value"],
+                    &settings_table_rows(&row),
+                )?;
+            }
+            Ok(row)
         })
     })
     .await?;
     crate::executor::finish(flags, &envelope)
+}
+
+pub(crate) fn settings_table_rows(row: &serde_json::Value) -> Vec<Vec<String>> {
+    let cell = |v: &serde_json::Value| match v {
+        serde_json::Value::Null => "unknown".to_string(),
+        serde_json::Value::Bool(b) => if *b { "on" } else { "off" }.to_string(),
+        other => other.to_string(),
+    };
+    const KEYS: [&str; 6] = [
+        "slow_mode",
+        "noforwards",
+        "signatures",
+        "pre_history_hidden",
+        "join_request",
+        "linked_chat_id",
+    ];
+    KEYS.iter()
+        .filter_map(|k| row.get(k).map(|v| vec![k.to_string(), cell(v)]))
+        .collect()
 }
 
 pub(crate) const CHAT_TITLE_MAX_CHARS: usize = 128;

@@ -374,7 +374,7 @@ pub struct SettingsArgs {
     #[arg(
         long,
         value_name = "SECS|off",
-        help = "slow mode seconds (0-3600) or off; channels/supergroups only"
+        help = "slow mode seconds (0,10,30,60,300,900,3600) or off; channels/supergroups only"
     )]
     slow_mode: Option<String>,
     #[arg(
@@ -440,7 +440,7 @@ pub async fn run(cmd: ChatCmd, flags: &GlobalFlags) -> TeleResult<i32> {
 
 async fn join(args: ChatArgs, flags: &GlobalFlags) -> TeleResult<i32> {
     crate::executor::require_explicit_selection("chat join", flags)?;
-    crate::chat_target::ChatTarget::parse_flag(&args.chat, "chat")?;
+    validate_join_target(&args.chat)?;
     let params = JoinParams::from(&args);
     let config_path = flags.config_path.clone();
     let dry_run = flags.dry_run;
@@ -891,20 +891,34 @@ async fn stats(args: StatsArgs, flags: &GlobalFlags) -> TeleResult<i32> {
 
 fn validate_create(args: &CreateArgs) -> TeleResult<()> {
     match args.kind.as_str() {
-        "group" | "supergroup" | "channel" => Ok(()),
-        other => Err(TeleError::Usage(format!(
-            "unknown chat kind {other} (use group, supergroup or channel)"
-        ))),
+        "group" | "supergroup" | "channel" => {}
+        other => {
+            return Err(TeleError::Usage(format!(
+                "unknown chat kind {other} (use group, supergroup or channel)"
+            )))
+        }
     }
-}
-
-async fn create(args: CreateArgs, flags: &GlobalFlags) -> TeleResult<i32> {
-    validate_create(&args)?;
     if args.forum && args.kind != "supergroup" {
         return Err(TeleError::Usage(
             "--forum is only supported with --kind supergroup".to_string(),
         ));
     }
+    let title_units = args.title.trim().encode_utf16().count();
+    if title_units == 0 || title_units > CHAT_TITLE_MAX_CHARS {
+        return Err(TeleError::Usage(format!(
+            "--title must be 1-{CHAT_TITLE_MAX_CHARS} UTF-16 units"
+        )));
+    }
+    if args.description.is_some() && args.kind == "group" {
+        return Err(TeleError::Usage(
+            "--description is not supported with --kind group: Telegram's basic-group create call has no description field; set it afterwards with tele chat edit --about".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+async fn create(args: CreateArgs, flags: &GlobalFlags) -> TeleResult<i32> {
+    validate_create(&args)?;
     crate::executor::require_explicit_selection("chat create", flags)?;
     let config_path = flags.config_path.clone();
     let dry_run = flags.dry_run;
@@ -914,13 +928,10 @@ async fn create(args: CreateArgs, flags: &GlobalFlags) -> TeleResult<i32> {
         let title = args.title.clone();
         let description = args.description.clone();
         let kind = args.kind.clone();
+        let dry_run_data = create_serve_dry_run(&args);
         Box::pin(async move {
             if dry_run {
-                return Ok(serde_json::json!({
-                    "dry_run": true,
-                    "title": title,
-                    "would": format!("create {kind} chat \"{title}\"")
-                }));
+                return dry_run_data;
             }
             let guard =
                 ClientGuard::connect(&name, creds_api_id()?, config_path.as_deref()).await?;
@@ -1817,7 +1828,7 @@ pub(crate) async fn chat_join_core(
     shares: &crate::client::ServeShares,
     params: JoinParams,
 ) -> TeleResult<serde_json::Value> {
-    crate::chat_target::ChatTarget::parse_flag(&params.chat, "chat")?;
+    validate_join_target(&params.chat)?;
     shares.rate_limiter.acquire().await;
     let normalized = normalize_invite_link(&params.chat);
     let accept_url = if grammers_client::Client::parse_invite_link(&normalized).is_some() {
@@ -2319,12 +2330,24 @@ pub(crate) async fn chat_kick_core(
         .await
         .map_err(tele_invocation)?;
     if !ban && plan.rights_entries.is_empty() && until_secs.is_none() {
+        // On a channel or supergroup grammers' kick is two RPCs: a 60 s
+        // timed ban, then a bare unban that replaces the participant's
+        // other restrictions with the chat defaults (see the CLI twin).
+        let is_channel = entities::is_channel(&chat);
+        if is_channel {
+            shares.rate_limiter.acquire().await;
+        }
         shares
             .client
             .kick_participant(chat_ref, user_ref)
             .await
             .map_err(tele_invocation)?;
-        return Ok(serde_json::json!({"chat": params.chat, "user": params.user, "kicked": true}));
+        let mut data =
+            serde_json::json!({"chat": params.chat, "user": params.user, "kicked": true});
+        if is_channel {
+            data["note"] = serde_json::json!("kick lifts any existing ban or restriction on this user; use --ban to deny view_messages");
+        }
+        return Ok(data);
     }
     reject_duration_on_basic(&chat, until_secs)?;
     let until_date = kick_until_date(&plan);
@@ -2400,6 +2423,7 @@ pub(crate) async fn chat_admin_core(
     let args = AdminArgs::from(&params);
     validate_admin(&args)?;
     let rights = resolve_admin_rights(&args)?;
+    let subset_promote = args.promote && (args.preset.is_some() || args.rights.is_some());
     shares.rate_limiter.acquire().await;
     let chat =
         entities::resolve_peer(&shares.client, shares.session.as_ref(), &params.chat).await?;
@@ -2436,6 +2460,7 @@ pub(crate) async fn chat_admin_core(
     let user_ref = entities::peer_ref(&user_peer)
         .await
         .map_err(tele_invocation)?;
+    reject_admin_subset_on_basic(&chat, subset_promote)?;
     let mut builder = shares.client.set_admin_rights(chat_ref, user_ref);
     builder = builder
         .change_info(rights.change_info)
@@ -3076,7 +3101,7 @@ pub(crate) fn chat_serve_routes() -> Vec<crate::commands::serve::OpRoute> {
             "join a chat by target or invite link",
             JoinParams,
             ChatArgs,
-            |a: &ChatArgs| ChatTarget::parse_flag(&a.chat, "chat").map(|_| ()),
+            |a: &ChatArgs| validate_join_target(&a.chat),
             |a: &ChatArgs| Ok::<_, TeleError>(serde_json::json!({
                 "dry_run": true,
                 "chat": a.chat,
@@ -3190,13 +3215,17 @@ pub(crate) fn chat_serve_routes() -> Vec<crate::commands::serve::OpRoute> {
             AdminServeParams,
             AdminArgs,
             validate_admin,
-            |a: &AdminArgs| Ok::<_, TeleError>(serde_json::json!({
-                "dry_run": true,
-                "chat": a.chat,
-                "user": a.user,
-                "promote": a.promote,
-                "demote": a.demote,
-                "would": format!("change admin status of user {} in chat {}", a.user, a.chat)})),
+            |a: &AdminArgs| {
+                let rights = resolve_admin_rights(a)?;
+                let would = format!("change admin status of user {} in chat {}", a.user, a.chat);
+                let mut data = admin_dry_run_payload(&would, a, &rights);
+                data["dry_run"] = serde_json::json!(true);
+                data["chat"] = serde_json::json!(a.chat);
+                data["user"] = serde_json::json!(a.user);
+                data["promote"] = serde_json::json!(a.promote);
+                data["demote"] = serde_json::json!(a.demote);
+                Ok::<_, TeleError>(data)
+            },
             run_admin,
             crate::commands::serve::params_schema::<AdminServeParams>
         ),
