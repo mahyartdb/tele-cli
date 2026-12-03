@@ -205,6 +205,7 @@ pub(crate) fn validate_raw(call: &RawCall) -> TeleResult<()> {
 }
 
 fn validate_dispatch_args(method: &str, p: &serde_json::Value) -> TeleResult<()> {
+    validate_untyped_args(method, p)?;
     match method {
         "messages.ExportChatInvite" => {
             if p.get("subscription_pricing").is_some() {
@@ -213,12 +214,71 @@ fn validate_dispatch_args(method: &str, p: &serde_json::Value) -> TeleResult<()>
                 ));
             }
         }
-        "messages.TranslateText" if p.get("id").is_some() && p.get("chat").is_none() => {
-            return Err(TeleError::Usage(
-                "--args field \"id\" requires \"chat\": TL stores the peer and the message ids under the same flag, so ids alone would be sent as a malformed peer".to_string(),
-            ));
+        "messages.TranslateText" => {
+            if p.get("id").is_some() && p.get("chat").is_none() {
+                return Err(TeleError::Usage(
+                    "--args field \"id\" requires \"chat\": TL stores the peer and the message ids under the same flag, so ids alone would be sent as a malformed peer".to_string(),
+                ));
+            }
+            if p.get("chat").is_some() && p.get("id").is_none() {
+                return Err(TeleError::Usage(
+                    "--args field \"id\" is required whenever \"chat\" is set: TL stores the peer and the message ids under the same flag, so a peer alone would be sent with an empty id list".to_string(),
+                ));
+            }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn validate_untyped_args(method: &str, p: &serde_json::Value) -> TeleResult<()> {
+    let Some(meta) = registry::lookup(method) else {
+        return Ok(());
+    };
+    if p.get("flags").is_some() {
+        return Err(TeleError::Usage(format!(
+            "unknown --args key(s) [flags] for {method}: the TL flags bitfield is computed from the optional fields; remove it"
+        )));
+    }
+    for arg in meta.args {
+        let Some(val) = p.get(arg.name) else {
+            continue;
+        };
+        match arg.tl_type {
+            "Bool" => {
+                if !val.is_boolean() {
+                    return Err(TeleError::Usage(format!(
+                        "--args field {} must be a boolean",
+                        arg.name
+                    )));
+                }
+            }
+            "Vector<int>" => {
+                int_list_field(p, arg.name)?;
+            }
+            "Vector<TodoItem>" => {
+                todo_items_field(p, arg.name)?;
+            }
+            "MessagesFilter" => {
+                search_filter_field(p)?;
+            }
+            "InputAiComposeTone" => {
+                compose_tone_field(p)?;
+            }
+            "Vector<Reaction>" => {
+                reaction_filter_field(p, arg.name)?;
+            }
+            "Vector<TextWithEntities>" => {
+                string_list_field(p, arg.name)?;
+            }
+            "string" if !val.is_string() => {
+                return Err(TeleError::Usage(format!(
+                    "--args field {} must be a string",
+                    arg.name
+                )));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -377,7 +437,7 @@ async fn dispatch(
     match name {
         "messages.ExportChatInvite" => {
             let chat =
-                crate::entities::resolve_peer(client, session, &str_field(p, "chat")?).await?;
+                crate::entities::resolve_peer(client, session, &peer_field(p, "chat")?).await?;
             let peer = crate::entities::input_peer(&chat)
                 .await
                 .map_err(tele_invocation)?;
@@ -436,7 +496,7 @@ async fn dispatch(
         }
         "stats.GetBroadcastStats" => {
             let chat =
-                crate::entities::resolve_peer(client, session, &str_field(p, "channel")?).await?;
+                crate::entities::resolve_peer(client, session, &peer_field(p, "channel")?).await?;
             let channel = crate::entities::input_channel(&chat)
                 .await
                 .map_err(tele_invocation)?;
@@ -460,7 +520,7 @@ async fn dispatch(
         }
         "stats.GetMegagroupStats" => {
             let chat =
-                crate::entities::resolve_peer(client, session, &str_field(p, "channel")?).await?;
+                crate::entities::resolve_peer(client, session, &peer_field(p, "channel")?).await?;
             let channel = crate::entities::input_channel(&chat)
                 .await
                 .map_err(tele_invocation)?;
@@ -505,7 +565,7 @@ async fn dispatch(
         }
         "channels.GetFullChannel" => {
             let chat =
-                crate::entities::resolve_peer(client, session, &str_field(p, "channel")?).await?;
+                crate::entities::resolve_peer(client, session, &peer_field(p, "channel")?).await?;
             let channel = crate::entities::input_channel(&chat)
                 .await
                 .map_err(tele_invocation)?;
@@ -582,7 +642,7 @@ async fn dispatch(
         }
         "messages.ReadReactions" => {
             let peer = resolved_peer(client, session, p, "chat").await?;
-            let saved_peer_id = match opt_str_field(p, "saved_peer_id")? {
+            let saved_peer_id = match opt_peer_field(p, "saved_peer_id")? {
                 Some(target) => {
                     let chat = crate::entities::resolve_peer(client, session, &target).await?;
                     Some(
@@ -615,7 +675,7 @@ async fn dispatch(
             Ok(affected_history_summary(&r))
         }
         "messages.GetDialogUnreadMarks" => {
-            let parent_peer = match opt_str_field(p, "parent_peer")? {
+            let parent_peer = match opt_peer_field(p, "parent_peer")? {
                 Some(target) => {
                     let chat = crate::entities::resolve_peer(client, session, &target).await?;
                     Some(
@@ -702,7 +762,7 @@ async fn dispatch(
             Ok(updates_summary(&r))
         }
         "messages.TranslateText" => {
-            let peer = match opt_str_field(p, "chat")? {
+            let peer = match opt_peer_field(p, "chat")? {
                 Some(target) => {
                     let chat = crate::entities::resolve_peer(client, session, &target).await?;
                     Some(
@@ -1021,7 +1081,7 @@ async fn resolved_peer(
     p: &serde_json::Value,
     key: &str,
 ) -> TeleResult<tl::enums::InputPeer> {
-    let chat = crate::entities::resolve_peer(client, session, &str_field(p, key)?).await?;
+    let chat = crate::entities::resolve_peer(client, session, &peer_field(p, key)?).await?;
     crate::entities::input_peer(&chat)
         .await
         .map_err(tele_invocation)
@@ -1033,7 +1093,7 @@ async fn optional_resolved_peer(
     p: &serde_json::Value,
     key: &str,
 ) -> TeleResult<Option<tl::enums::InputPeer>> {
-    match opt_str_field(p, key)? {
+    match opt_peer_field(p, key)? {
         Some(target) => {
             let chat = crate::entities::resolve_peer(client, session, &target).await?;
             Ok(Some(
@@ -1053,6 +1113,20 @@ fn json_target_string(v: &serde_json::Value) -> TeleResult<String> {
         _ => Err(TeleError::Usage(
             "--args peer targets must be strings or numeric ids".to_string(),
         )),
+    }
+}
+
+fn peer_field(p: &serde_json::Value, key: &str) -> TeleResult<String> {
+    match p.get(key) {
+        Some(v) => json_target_string(v),
+        None => Ok(String::new()),
+    }
+}
+
+fn opt_peer_field(p: &serde_json::Value, key: &str) -> TeleResult<Option<String>> {
+    match p.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(v) => json_target_string(v).map(Some),
     }
 }
 
@@ -3152,5 +3226,215 @@ mod tests {
         let args = &s["properties"]["args"];
         assert!(args.is_object());
         assert_ne!(args["type"], serde_json::json!("string"));
+    }
+
+    #[test]
+    fn peer_fields_route_numeric_and_string_targets_through_one_accessor() {
+        assert_eq!(
+            peer_field(&serde_json::json!({"chat": "@x"}), "chat").unwrap(),
+            "@x"
+        );
+        assert_eq!(
+            peer_field(&serde_json::json!({"chat": -1001234567890i64}), "chat").unwrap(),
+            "-1001234567890"
+        );
+        assert_eq!(
+            peer_field(&serde_json::json!({"chat": 123456789}), "chat").unwrap(),
+            "123456789"
+        );
+        assert_eq!(peer_field(&serde_json::json!({}), "chat").unwrap(), "");
+        assert_eq!(
+            opt_peer_field(&serde_json::json!({"from_id": 123456789}), "from_id").unwrap(),
+            Some("123456789".to_string())
+        );
+        assert_eq!(
+            opt_peer_field(&serde_json::json!({"from_id": "me"}), "from_id").unwrap(),
+            Some("me".to_string())
+        );
+        assert_eq!(
+            opt_peer_field(&serde_json::json!({}), "from_id").unwrap(),
+            None
+        );
+        assert_eq!(
+            opt_peer_field(&serde_json::json!({"from_id": null}), "from_id").unwrap(),
+            None
+        );
+        for bad in [serde_json::json!(true), serde_json::json!([1])] {
+            assert!(matches!(
+                peer_field(&serde_json::json!({"chat": bad}), "chat"),
+                Err(TeleError::Usage(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn bool_typed_args_must_be_real_booleans() {
+        let call = |args: serde_json::Value| RawCall {
+            method: "messages.GetMessagesViews".to_string(),
+            args,
+            allow_raw: true,
+        };
+        let err = validate_raw(&call(
+            serde_json::json!({"chat": "@x", "id": [1], "increment": "yes"}),
+        ))
+        .unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{err}");
+        assert!(err.message().contains("increment"), "{err}");
+        assert!(err.message().contains("boolean"), "{err}");
+        for enabled in [true, false] {
+            assert!(
+                validate_raw(&call(
+                    serde_json::json!({"chat": "@x", "id": [1], "increment": enabled})
+                ))
+                .is_ok(),
+                "increment:{enabled} must pass"
+            );
+        }
+    }
+
+    #[test]
+    fn translate_text_requires_chat_and_ids_together() {
+        let call = |args: serde_json::Value| RawCall {
+            method: "messages.TranslateText".to_string(),
+            args,
+            allow_raw: true,
+        };
+        let err = validate_raw(&call(
+            serde_json::json!({"chat": "@x", "text": ["hola"], "to_lang": "en"}),
+        ))
+        .unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{err}");
+        assert!(err.message().contains("\"id\""), "{err}");
+
+        let err = validate_raw(&call(serde_json::json!({"id": [1], "to_lang": "en"}))).unwrap_err();
+        assert!(err.message().contains("\"chat\""), "{err}");
+
+        assert!(validate_raw(&call(
+            serde_json::json!({"chat": "@x", "id": [1], "to_lang": "en"})
+        ))
+        .is_ok());
+        assert!(validate_raw(&call(
+            serde_json::json!({"text": ["hola"], "to_lang": "en"})
+        ))
+        .is_ok());
+    }
+
+    #[test]
+    fn flags_args_key_is_refused_instead_of_ignored() {
+        let call = |method: &str, args: serde_json::Value| RawCall {
+            method: method.to_string(),
+            args,
+            allow_raw: true,
+        };
+        for (method, args) in [
+            (
+                "contacts.Search",
+                serde_json::json!({"flags": 1, "q": "a", "limit": 5}),
+            ),
+            (
+                "messages.Search",
+                serde_json::json!({"flags": 1, "chat": "@x", "q": "hi", "filter": "photos"}),
+            ),
+        ] {
+            let err = validate_raw(&call(method, args)).unwrap_err();
+            assert!(matches!(err, TeleError::Usage(_)), "{method}: {err}");
+            assert!(err.message().contains("flags"), "{method}: {err}");
+            assert!(
+                err.message().contains("computed from the optional fields"),
+                "{method}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn untyped_tl_shapes_are_refused_offline() {
+        for (method, field, args) in [
+            (
+                "messages.SendScheduledMessages",
+                "id",
+                serde_json::json!({"chat": "@x", "id": "nope"}),
+            ),
+            (
+                "messages.AppendTodoList",
+                "list",
+                serde_json::json!({"chat": "@x", "msg_id": 1, "list": "nope"}),
+            ),
+            (
+                "messages.Search",
+                "filter",
+                serde_json::json!({"chat": "@x", "q": "hi", "filter": 42}),
+            ),
+            (
+                "messages.ComposeMessageWithAI",
+                "tone",
+                serde_json::json!({"text": "x", "tone": 42}),
+            ),
+            (
+                "messages.Search",
+                "saved_reaction",
+                serde_json::json!({"chat": "@x", "q": "hi", "filter": "photos", "saved_reaction": [42]}),
+            ),
+            (
+                "messages.TranslateText",
+                "text",
+                serde_json::json!({"text": [42], "to_lang": "en"}),
+            ),
+            (
+                "messages.GetMessagesViews",
+                "increment",
+                serde_json::json!({"chat": "@x", "id": [1], "increment": "yes"}),
+            ),
+            (
+                "messages.Search",
+                "q",
+                serde_json::json!({"chat": "@x", "q": 42}),
+            ),
+        ] {
+            let err = validate_raw(&RawCall {
+                method: method.to_string(),
+                args,
+                allow_raw: true,
+            })
+            .unwrap_err();
+            assert!(matches!(err, TeleError::Usage(_)), "{method}: {err}");
+            assert!(err.message().contains(field), "{method}: {err}");
+        }
+
+        for (method, args) in [
+            (
+                "messages.SendScheduledMessages",
+                serde_json::json!({"chat": "@x", "id": [1, 2]}),
+            ),
+            (
+                "messages.AppendTodoList",
+                serde_json::json!({"chat": "@x", "msg_id": 1, "list": [{"id": 1, "text": "a"}]}),
+            ),
+            (
+                "messages.Search",
+                serde_json::json!({"chat": "@x", "q": "hi", "filter": "photos", "saved_reaction": ["👍"]}),
+            ),
+            (
+                "messages.ComposeMessageWithAI",
+                serde_json::json!({"text": "x", "tone": {"slug": "formal"}}),
+            ),
+            (
+                "messages.TranslateText",
+                serde_json::json!({"text": ["hi"], "to_lang": "en"}),
+            ),
+            (
+                "messages.GetMessagesViews",
+                serde_json::json!({"chat": "@x", "id": [1], "increment": false}),
+            ),
+        ] {
+            assert!(
+                validate_raw(&RawCall {
+                    method: method.to_string(),
+                    args,
+                    allow_raw: true,
+                })
+                .is_ok(),
+                "{method} must accept its documented shape"
+            );
+        }
     }
 }
