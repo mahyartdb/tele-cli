@@ -24,6 +24,11 @@ use commands::*;
 use executor::GlobalFlags;
 
 const MAIN_RUNTIME_STACK_SIZE: usize = 64 * 1024 * 1024;
+const RUNTIME_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+// A streaming command's writer thread owns stdout and holds up to 256 queued
+// rows; dropping the command future closes its channel but does not wait for
+// the flush, so give it a bounded head start before exit 130.
+const STREAM_INTERRUPT_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(
@@ -327,10 +332,13 @@ fn main() -> std::process::ExitCode {
     let code = match std::thread::Builder::new()
         .stack_size(MAIN_RUNTIME_STACK_SIZE)
         .spawn(move || {
-            runtime.block_on(async {
+            let code = runtime.block_on(async {
                 tokio::select! {
                     code = run_command(cli.command, &flags) => code,
                     _ = tokio::signal::ctrl_c() => {
+                        if is_streaming_command(&flags.command) {
+                            std::thread::sleep(STREAM_INTERRUPT_GRACE);
+                        }
                         let mut stdout = std::io::stdout();
                         match emit_interrupt_envelope(&mut stdout, machine_mode, dry_run, &flags.command) {
                             Err(e) if e.is_broken_pipe() => error::EXIT_OK,
@@ -338,7 +346,11 @@ fn main() -> std::process::ExitCode {
                         }
                     }
                 }
-            })
+            });
+            // tokio's stdin read is an uncancellable spawn_blocking task, so a
+            // plain drop would wait on it forever while stdin stays open.
+            runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+            code
         })
         .expect("spawn main runtime thread")
         .join()

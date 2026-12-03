@@ -170,6 +170,19 @@ pub(crate) fn scan_serve_bytes(
     out
 }
 
+/// Frames still pending when stdin ends: a final line without its newline is
+/// a request, so it gets the same scan (and an oversized tail its size error).
+/// A cleanly terminated stream leaves nothing and must not produce a frame.
+pub(crate) fn flush_serve_tail(
+    line: &mut Vec<u8>,
+    overflowed: &mut bool,
+) -> Vec<Result<String, serde_json::Value>> {
+    if line.is_empty() && !*overflowed {
+        return Vec::new();
+    }
+    scan_serve_bytes(b"\n", line, overflowed)
+}
+
 pub(crate) const SERVE_SEEN_IDS_CAP: usize = 100_000;
 
 pub(crate) fn check_request_id_capped(
@@ -247,6 +260,9 @@ pub(crate) struct JobCompletionGuard {
     pub(crate) op: &'static str,
     pub(crate) responses: tokio::sync::mpsc::Sender<serde_json::Value>,
     pub(crate) completed: bool,
+    pub(crate) executed: bool,
+    pub(crate) retry_unsafe: bool,
+    pub(crate) started: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl JobCompletionGuard {
@@ -256,7 +272,12 @@ impl JobCompletionGuard {
         if self.completed {
             return;
         }
-        let envelope = undelivered_envelope(self.id, self.op);
+        let envelope = undelivered_envelope(
+            self.id,
+            self.op,
+            self.executed
+                || (self.retry_unsafe && self.started.load(std::sync::atomic::Ordering::SeqCst)),
+        );
         if self.responses.try_send(envelope.clone()).is_ok() {
             return;
         }
@@ -345,14 +366,19 @@ pub(crate) fn route_table() -> &'static RouteTable {
     TABLE.get_or_init(build_route_table)
 }
 
-pub(crate) fn undelivered_envelope(id: u64, op: &str) -> serde_json::Value {
-    response_err(
-        Some(id),
-        err_json(
-            "StreamDown",
-            format!("op {op} abandoned: stream down before response"),
-        ),
-    )
+pub(crate) fn undelivered_envelope(
+    id: u64,
+    op: &str,
+    may_have_executed: bool,
+) -> serde_json::Value {
+    let mut error = err_json(
+        "StreamDown",
+        format!("op {op} abandoned: stream down before response"),
+    );
+    if may_have_executed {
+        error["may_have_executed"] = serde_json::Value::from(true);
+    }
+    response_err(Some(id), error)
 }
 
 fn queue_full_envelope(id: u64, op: &str, lane: Lane) -> serde_json::Value {
@@ -1063,8 +1089,13 @@ async fn execute_job(job: Job) -> (serde_json::Value, JobCompletionGuard) {
         op,
         timeout,
         future,
-        guard,
+        mut guard,
     } = job;
+    let started = std::sync::Arc::clone(&guard.started);
+    let future = async move {
+        started.store(true, std::sync::atomic::Ordering::SeqCst);
+        future.await
+    };
     let outcome = match timeout {
         Some(limit) => match tokio::time::timeout(limit, future).await {
             Ok(outcome) => outcome,
@@ -1076,6 +1107,9 @@ async fn execute_job(job: Job) -> (serde_json::Value, JobCompletionGuard) {
         },
         None => future.await,
     };
+    // The op ran to completion; if the reply is then destroyed by a drain
+    // abort the StreamDown must not claim otherwise, or drivers retry it.
+    guard.executed = true;
     let value = match outcome {
         Ok(data) => response_ok(id, data),
         Err(error) => response_err(Some(id), error),
@@ -1369,6 +1403,9 @@ async fn dispatch_action(
                     op: route.op,
                     responses: responses.clone(),
                     completed: false,
+                    executed: false,
+                    retry_unsafe: !route.retry_safe,
+                    started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 },
             };
             // The lane hand-off marks the id Answered before returning: the
@@ -1577,7 +1614,7 @@ async fn emit_abandoned_dispatch(
         }
         // A writer failure at this point surfaces through finish()/Drop
         // diagnostics; the sweep itself must keep answering remaining ids.
-        let _ = emit_bounded(writer, &undelivered_envelope(id, &op), remaining).await;
+        let _ = emit_bounded(writer, &undelivered_envelope(id, &op, false), remaining).await;
     }
 }
 
@@ -1736,7 +1773,14 @@ pub async fn run(args: &ServeArgs, flags: &GlobalFlags) -> TeleResult<i32> {
         let mut chunk = vec![0u8; 4096];
         loop {
             match stdin.read(&mut chunk).await {
-                Ok(0) => break,
+                Ok(0) | Err(_) => {
+                    for frame in flush_serve_tail(&mut line, &mut overflowed) {
+                        if tx.send(frame).await.is_err() {
+                            return;
+                        }
+                    }
+                    break;
+                }
                 Ok(n) => {
                     for frame in scan_serve_bytes(&chunk[..n], &mut line, &mut overflowed) {
                         if tx.send(frame).await.is_err() {
@@ -1744,7 +1788,6 @@ pub async fn run(args: &ServeArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                         }
                     }
                 }
-                Err(_) => break,
             }
         }
     });
@@ -1987,14 +2030,25 @@ pub async fn run(args: &ServeArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                 }
             },
             Tick::Account(AccountTick::Fatal { err }) => {
-                dispatcher.abort();
-                for w in &mut workers {
-                    w.abort();
-                }
                 drop(dispatch_tx);
                 drop(mutations);
                 drop(read_senders);
                 drop(main_response_tx);
+                // Same bounded teardown as EOF: ids queued or in flight when
+                // the account died still owe the driver a StreamDown, and the
+                // writer must flush what it already holds.
+                let fatal_deadline = tokio::time::Instant::now() + SERVE_FLUSH_BUDGET;
+                shutdown_dispatcher(
+                    &mut dispatcher,
+                    &writer,
+                    &dispatcher_pending,
+                    fatal_deadline,
+                )
+                .await;
+                let _ =
+                    drain_and_flush_until(&mut workers, &writer, &mut response_rx, fatal_deadline)
+                        .await;
+                let _ = writer.finish(fatal_deadline).await;
                 return Err(err);
             }
             Tick::Account(AccountTick::Ready { name, identity }) => {
@@ -2187,6 +2241,7 @@ async fn account_task(
             }
         };
         let identity = identity_json(&me);
+        let self_id = me.id();
         if let Err(e) = guard
             .client
             .invoke(&tl::functions::updates::GetState {})
@@ -2324,6 +2379,7 @@ async fn account_task(
                         Ok(mut r) => {
                             crate::serialize::enrich_message_row(&mut r, message);
                             crate::serialize::ensure_outer_peer_sender(&mut r, peer, None);
+                            crate::serialize::fill_self_sender(&mut r, Some(self_id));
                             r
                         }
                         Err(e) => {
@@ -2802,13 +2858,88 @@ mod tests {
 
     #[test]
     fn undelivered_envelope_is_id_correlated_stream_down_response() {
-        let env = undelivered_envelope(41, "msg send");
+        let env = undelivered_envelope(41, "msg send", false);
         assert_eq!(env["type"], "response");
         assert_eq!(env["id"], 41);
         assert_eq!(env["ok"], false);
         assert_eq!(env["error"]["type"], "StreamDown");
         let message = env["error"]["message"].as_str().unwrap();
         assert!(message.contains("msg send"), "{message}");
+        assert!(
+            env["error"].get("may_have_executed").is_none(),
+            "an id that never reached a Job must not claim execution: {env}"
+        );
+        assert_eq!(
+            undelivered_envelope(41, "msg send", true)["error"]["may_have_executed"],
+            true
+        );
+    }
+
+    #[tokio::test]
+    async fn guard_of_a_resolved_op_streams_down_with_may_have_executed() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<serde_json::Value>(RESPONSE_CAPACITY);
+        let job = Job {
+            id: 55,
+            op: "msg send",
+            timeout: None,
+            future: Box::pin(async { Ok(serde_json::json!({ "sent": true })) }),
+            guard: JobCompletionGuard {
+                id: 55,
+                op: "msg send",
+                responses: tx.clone(),
+                completed: false,
+                executed: false,
+                retry_unsafe: false,
+                started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            },
+        };
+        drop(tx);
+        let (value, guard) = execute_job(job).await;
+        assert_eq!(value["ok"], true, "the op resolved successfully");
+        assert!(guard.executed, "a resolved op must mark its guard");
+        drop(guard);
+        let value = rx.recv().await.expect("guard must emit on drop");
+        assert_eq!(value["error"]["type"], "StreamDown");
+        assert_eq!(
+            value["error"]["may_have_executed"], true,
+            "an op that ran to completion must not read as never executed: {value}"
+        );
+    }
+
+    #[tokio::test]
+    async fn aborted_mid_rpc_retry_unsafe_op_streams_down_with_may_have_executed() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<serde_json::Value>(RESPONSE_CAPACITY);
+        let job = Job {
+            id: 56,
+            op: "msg send",
+            timeout: None,
+            future: Box::pin(async {
+                std::future::pending::<Result<serde_json::Value, serde_json::Value>>().await
+            }),
+            guard: JobCompletionGuard {
+                id: 56,
+                op: "msg send",
+                responses: tx.clone(),
+                completed: false,
+                executed: false,
+                retry_unsafe: true,
+                started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            },
+        };
+        drop(tx);
+        let run = execute_job(job);
+        let mut run = Box::pin(run);
+        tokio::select! {
+            _ = &mut run => unreachable!("the op never resolves"),
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(run);
+        let value = rx.recv().await.expect("guard must emit on abort");
+        assert_eq!(value["error"]["type"], "StreamDown");
+        assert_eq!(
+            value["error"]["may_have_executed"], true,
+            "an op cancelled after its RPC was polled may have reached the server: {value}"
+        );
     }
 
     #[tokio::test]
@@ -2826,6 +2957,9 @@ mod tests {
                 op: "msg get",
                 responses: tx.clone(),
                 completed: false,
+                executed: false,
+                retry_unsafe: false,
+                started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         };
         drop(tx);
@@ -2850,6 +2984,9 @@ mod tests {
                 op: "msg get",
                 responses: tx.clone(),
                 completed: false,
+                executed: false,
+                retry_unsafe: false,
+                started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         };
         drop(tx);
@@ -2880,6 +3017,9 @@ mod tests {
                 op: "story send",
                 responses: guard_tx,
                 completed: false,
+                executed: false,
+                retry_unsafe: false,
+                started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         };
         mutation_tx.send(job).await.unwrap();
@@ -2912,6 +3052,9 @@ mod tests {
             op: "msg send",
             responses: response_tx.clone(),
             completed: false,
+            executed: false,
+            retry_unsafe: false,
+            started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         assert!(response_tx
             .try_send(serde_json::json!({"probe": 1}))
@@ -3338,6 +3481,35 @@ mod tests {
     }
 
     #[test]
+    fn flush_serve_tail_delivers_a_final_unterminated_line() {
+        let mut line = Vec::new();
+        let mut overflowed = false;
+        scan_serve_bytes(b"{\"id\":1,\"op\":\"ping\"}", &mut line, &mut overflowed);
+        assert_eq!(
+            flush_serve_tail(&mut line, &mut overflowed),
+            vec![Ok("{\"id\":1,\"op\":\"ping\"}".to_string())]
+        );
+        assert!(line.is_empty());
+    }
+
+    #[test]
+    fn flush_serve_tail_reports_an_oversized_tail_and_stays_silent_on_a_clean_end() {
+        let mut line = Vec::new();
+        let mut overflowed = false;
+        for _ in 0..=(SERVE_MAX_FRAME_LEN / 4096) {
+            scan_serve_bytes(&[b'x'; 4096], &mut line, &mut overflowed);
+        }
+        let frames = flush_serve_tail(&mut line, &mut overflowed);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].as_ref().unwrap_err()["type"], "ServeError");
+        assert!(!overflowed);
+        assert!(
+            flush_serve_tail(&mut line, &mut overflowed).is_empty(),
+            "a cleanly terminated stream must not gain an empty-line frame"
+        );
+    }
+
+    #[test]
     fn check_request_id_accepts_novel_ids_in_any_order() {
         let mut seen = std::collections::HashSet::new();
         assert!(check_request_id(&mut seen, 5).is_ok());
@@ -3754,16 +3926,16 @@ mod tests {
             ("contact list", true, false, true),
             ("contact remove", false, true, true),
             ("contact unblock", false, false, true),
-            ("dialog archive", false, false, true),
+            ("dialog archive", false, true, true),
             ("dialog delete", false, true, true),
             ("dialog draft", false, false, true),
             ("dialog drafts", true, false, true),
             ("dialog folder-create", false, false, true),
-            ("dialog folder-delete", false, false, true),
-            ("dialog folder-reorder", false, false, true),
+            ("dialog folder-delete", false, true, true),
+            ("dialog folder-reorder", false, true, true),
             ("dialog folders", true, false, true),
             ("dialog list", true, false, true),
-            ("dialog pin", false, false, true),
+            ("dialog pin", false, true, true),
             ("msg click", false, false, false),
             ("msg delete", false, true, true),
             ("msg download", true, false, false),
@@ -3861,7 +4033,11 @@ mod tests {
             destructive,
             vec![
                 "contact remove",
+                "dialog archive",
                 "dialog delete",
+                "dialog folder-delete",
+                "dialog folder-reorder",
+                "dialog pin",
                 "msg delete",
                 "raw",
                 "sticker remove",
@@ -3974,6 +4150,10 @@ mod tests {
             assert!(!row["summary"].as_str().unwrap().is_empty(), "{op} summary");
         };
         spot("dialog delete", false, true, true, "dialog");
+        spot("dialog archive", false, true, true, "dialog");
+        spot("dialog folder-delete", false, true, true, "dialog");
+        spot("dialog folder-reorder", false, true, true, "dialog");
+        spot("dialog pin", false, true, true, "dialog");
         spot("dialog list", true, false, true, "dialog");
         spot("msg delete", false, true, true, "msg");
         spot("msg send", false, false, false, "msg");
@@ -4154,6 +4334,9 @@ mod tests {
                 op: "msg send",
                 responses: tx,
                 completed: false,
+                executed: false,
+                retry_unsafe: false,
+                started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         }
     }
@@ -4244,6 +4427,9 @@ mod tests {
                 op: "msg download",
                 responses: tx1,
                 completed: false,
+                executed: false,
+                retry_unsafe: false,
+                started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         };
         let (value, _guard) = execute_job(ok_job).await;
@@ -4262,6 +4448,9 @@ mod tests {
                 op: "msg download",
                 responses: tx2,
                 completed: false,
+                executed: false,
+                retry_unsafe: false,
+                started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         };
         let (value, _guard) = execute_job(err_job).await;
@@ -4641,6 +4830,9 @@ mod tests {
                 op: "msg send",
                 responses: response_tx.clone(),
                 completed: false,
+                executed: false,
+                retry_unsafe: false,
+                started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             },
         };
         mutation_tx.send(job).await.unwrap();
@@ -5080,6 +5272,9 @@ mod tests {
                     op: "msg send",
                     responses: response_tx.clone(),
                     completed: false,
+                    executed: false,
+                    retry_unsafe: false,
+                    started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 },
             })
             .await
