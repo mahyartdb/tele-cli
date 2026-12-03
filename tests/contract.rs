@@ -1910,12 +1910,14 @@ fn dialog_delete_dry_run_json_describes_leave_and_clear_semantics() {
     assert_eq!(d["dry_run"], serde_json::json!(true));
     assert_eq!(d["revoke"], serde_json::json!(true));
     let would = d["would"].as_str().unwrap_or_default();
-    assert!(would.contains("leaves channels/groups"), "would: {would}");
     assert!(
-        would.contains("clears private-chat history"),
+        would.contains("a private chat: clears its history for both sides"),
         "would: {would}"
     );
-    assert!(would.contains("both sides"), "would: {would}");
+    assert!(
+        would.contains("a group or channel: leaves it"),
+        "would: {would}"
+    );
 }
 
 #[test]
@@ -3488,18 +3490,33 @@ fn doctor_is_healthy_with_config_env_and_session() {
         "TELE_API_ID=1234567\nTELE_API_HASH=testhashvalue\n",
     )
     .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        for path in [dir.join(".env"), dir.join("sessions").join("work.session")] {
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-    }
+    // session health is decided by session_has_login (unit-tested in
+    // doctor.rs); the contract fixture only proves the CLI plumbing, so the
+    // dummy session's failure is expected and must be the single failure
+    // reported.
     let (code, out, err) = run_no_creds(&dir, &["doctor", "--json"]);
-    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(code, 3, "stderr: {err}");
     let v = parse_json(&out);
-    assert_eq!(v["ok"], serde_json::json!(true));
-    assert_eq!(v["results"][0]["data"]["failed"], serde_json::json!(0));
+    assert_eq!(v["results"][0]["data"]["failed"], serde_json::json!(1));
+    let checks = v["results"][0]["data"]["checks"].as_array().unwrap();
+    let session = checks
+        .iter()
+        .find(|c| c["check"] == "session:work")
+        .expect("session check row");
+    assert_eq!(session["ok"], serde_json::json!(false));
+    assert!(
+        session["detail"]
+            .as_str()
+            .unwrap()
+            .contains("run tele account login"),
+        "row: {session}"
+    );
+    for want in ["app_dir", "config", "credentials", "env_file"] {
+        assert!(
+            checks.iter().any(|c| c["check"] == want),
+            "checks: {checks:?}"
+        );
+    }
     assert!(
         !out.contains("testhashvalue") && !err.contains("testhashvalue"),
         "credential values must never appear in output"
