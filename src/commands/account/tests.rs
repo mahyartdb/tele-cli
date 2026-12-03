@@ -2,7 +2,8 @@ use super::*;
 use crate::commands::account::login::{
     argv_phone_warning, load_pending_document_under, pending_dir_under, qr_token_lines,
     remove_pending_document_under, resolve_phone, should_print_token, validate_login,
-    DEFAULT_QR_TIMEOUT_SECS, QR_TOKEN_NON_TTY_WARNING, STAGE_HELP, TELE_PHONE_ENV,
+    DEFAULT_QR_TIMEOUT_SECS, MAX_QR_TIMEOUT_SECS, QR_TOKEN_NON_TTY_WARNING, STAGE_HELP,
+    TELE_PHONE_ENV,
 };
 use crate::commands::account::password::*;
 use crate::commands::account::phone::*;
@@ -112,6 +113,16 @@ fn login_qr_timeout_must_be_positive() {
         Err(TeleError::Usage(_))
     ));
     assert!(validate_login("code", Some("+1"), 1).is_ok());
+}
+
+#[test]
+fn login_qr_timeout_is_capped_below_instant_overflow() {
+    assert!(validate_login("qr", None, MAX_QR_TIMEOUT_SECS).is_ok());
+    for bad in [MAX_QR_TIMEOUT_SECS + 1, u64::MAX] {
+        let err = validate_login("qr", None, bad).unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{bad}: {err}");
+        assert!(err.message().contains("86400"), "{bad}: {err}");
+    }
 }
 
 #[test]
@@ -297,6 +308,24 @@ pub(crate) fn list_envelope_keeps_accounts_and_adds_results() {
     assert_eq!(r["data"]["tags"], serde_json::json!("a,b"));
     assert!(r["error"].is_null());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn status_dry_run_with_no_selected_accounts_is_usage() {
+    with_tele_app_env(|dir| async move {
+        std::fs::write(
+            dir.join("config.toml"),
+            "[accounts.alpha]\ntags = [\"prod\"]\n",
+        )
+        .unwrap();
+        let mut flags = test_flags("account status", true, true, &dir.join("config.toml"));
+        flags.tag = vec!["prod".to_string()];
+        let err = status(&flags).await.unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{err}");
+        assert!(err.message().contains("no accounts selected"), "{err}");
+        assert_eq!(err.exit_code(), crate::error::EXIT_USAGE, "{err}");
+    })
+    .await;
 }
 
 #[test]
@@ -511,6 +540,13 @@ async fn add_readd_without_tags_preserves_existing_tags() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn remove_args(name: &str, yes: bool) -> RemoveArgs {
+    RemoveArgs {
+        name: name.to_string(),
+        yes,
+    }
+}
+
 #[tokio::test]
 async fn remove_rejects_invalid_names_before_any_write() {
     let dir = std::env::temp_dir().join(format!("telecli-remove-badname-{}", std::process::id()));
@@ -518,14 +554,7 @@ async fn remove_rejects_invalid_names_before_any_write() {
     std::fs::create_dir_all(&dir).unwrap();
     let flags = test_flags("account remove", false, false, &dir.join("config.toml"));
     for bad in ["all", ".", "..", "a/b", ""] {
-        let err = remove(
-            &RemoveArgs {
-                name: bad.to_string(),
-            },
-            &flags,
-        )
-        .await
-        .unwrap_err();
+        let err = remove(&remove_args(bad, true), &flags).await.unwrap_err();
         assert!(matches!(err, TeleError::Usage(_)), "{bad:?}");
         assert_eq!(err.exit_code(), crate::error::EXIT_USAGE, "{bad:?}");
     }
@@ -542,16 +571,125 @@ async fn remove_dry_run_rejects_reserved_name() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let flags = test_flags("account remove", false, true, &dir.join("config.toml"));
-    let err = remove(
-        &RemoveArgs {
-            name: "all".to_string(),
-        },
-        &flags,
-    )
-    .await
-    .unwrap_err();
+    let err = remove(&remove_args("all", false), &flags)
+        .await
+        .unwrap_err();
     assert!(matches!(err, TeleError::Usage(_)));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn remove_without_yes_previews_and_touches_nothing() {
+    with_tele_app_env(|dir| async move {
+        std::fs::write(dir.join("config.toml"), "[accounts.work]\n").unwrap();
+        std::fs::create_dir_all(session::session_dir()).unwrap();
+        std::fs::write(session::session_path("work"), b"session").unwrap();
+        let flags = test_flags("account remove", false, false, &dir.join("config.toml"));
+        let err = remove(&remove_args("work", false), &flags)
+            .await
+            .unwrap_err();
+        assert_eq!(err.exit_code(), crate::error::EXIT_USAGE, "{err}");
+        assert!(err.message().contains("--yes"), "{err}");
+        assert!(err.message().contains("work"), "{err}");
+        assert!(session::session_path("work").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+            "[accounts.work]\n"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remove_refuses_unknown_account_and_writes_nothing() {
+    with_tele_app_env(|dir| async move {
+        std::fs::write(dir.join("config.toml"), "[accounts.work]\n").unwrap();
+        let flags = test_flags("account remove", false, false, &dir.join("config.toml"));
+        let err = remove(&remove_args("ghost", true), &flags)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{err}");
+        assert!(err.message().contains("unknown account ghost"), "{err}");
+        assert!(
+            !session::lock_path("ghost").exists(),
+            "a refused removal must not create a session lock"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+            "[accounts.work]\n",
+            "a refused removal must not rewrite config"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remove_refuses_case_variant_of_existing_account() {
+    with_tele_app_env(|dir| async move {
+        std::fs::write(dir.join("config.toml"), "[accounts.work]\n").unwrap();
+        std::fs::create_dir_all(session::session_dir()).unwrap();
+        std::fs::write(session::session_path("work"), b"session").unwrap();
+        let flags = test_flags("account remove", false, false, &dir.join("config.toml"));
+        let err = remove(&remove_args("Work", true), &flags)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{err}");
+        assert!(err.message().contains("differs only by case"), "{err}");
+        assert!(
+            session::session_path("work").exists(),
+            "the case-variant session must survive"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+            "[accounts.work]\n"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remove_with_yes_deletes_config_entry_then_session() {
+    with_tele_app_env(|dir| async move {
+        std::fs::write(
+            dir.join("config.toml"),
+            "[accounts.work]\n[accounts.home]\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(session::session_dir()).unwrap();
+        std::fs::write(session::session_path("work"), b"session").unwrap();
+        std::fs::create_dir_all(dir.join("pending")).unwrap();
+        std::fs::write(dir.join("pending").join("work.login.json"), b"{}").unwrap();
+        let flags = test_flags("account remove", true, false, &dir.join("config.toml"));
+        let code = remove(&remove_args("work", true), &flags).await.unwrap();
+        assert_eq!(code, 0);
+        assert!(!session::session_path("work").exists());
+        let text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+        assert!(!text.contains("[accounts.work]"), "{text}");
+        assert!(text.contains("[accounts.home]"), "{text}");
+        assert!(!dir.join("pending").join("work.login.json").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remove_keeps_session_when_config_cannot_be_read() {
+    with_tele_app_env(|dir| async move {
+        std::fs::write(dir.join("config.toml"), "[accounts.work]\n").unwrap();
+        std::fs::create_dir_all(session::session_dir()).unwrap();
+        std::fs::write(session::session_path("work"), b"session").unwrap();
+        let bad_config = dir.join("bad.toml");
+        std::fs::create_dir(&bad_config).unwrap();
+        let flags = test_flags("account remove", false, false, &bad_config);
+        let err = remove(&remove_args("work", true), &flags)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TeleError::Config(_)), "{err}");
+        assert!(
+            session::session_path("work").exists(),
+            "the session must survive a failed config write: {err}"
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1042,9 +1180,14 @@ fn new_password_settings_round_trip_with_hint_and_email_preserves_both() {
 }
 
 fn export_args(name: &str, out: Option<&str>) -> ExportSessionArgs {
+    export_args_force(name, out, false)
+}
+
+fn export_args_force(name: &str, out: Option<&str>, force: bool) -> ExportSessionArgs {
     ExportSessionArgs {
         name: name.to_string(),
         out: out.map(str::to_string),
+        force,
     }
 }
 
@@ -1095,6 +1238,52 @@ async fn export_session_rejects_invalid_names_as_usage() {
         assert!(matches!(err, TeleError::Usage(_)), "{bad:?}");
         assert_eq!(err.exit_code(), crate::error::EXIT_USAGE, "{bad:?}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn export_session_refuses_existing_out_without_force() {
+    let dir = std::env::temp_dir().join(format!("telecli-exp-exists-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    let _guard = crate::config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    seed_test_env(&dir);
+    {
+        let locked = session::open_session("work").await.unwrap();
+        drop(locked);
+    }
+    let flags = test_flags(
+        "account export-session",
+        true,
+        false,
+        &dir.join("config.toml"),
+    );
+    let dest = dir.join("out").join("notes.txt");
+    std::fs::write(&dest, b"my important notes").unwrap();
+    let err = export_session(&export_args("work", Some(dest.to_str().unwrap())), &flags)
+        .await
+        .unwrap_err();
+    let msg = err.message();
+    assert!(
+        msg.contains("already exists") && msg.contains("--force"),
+        "{msg}"
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), b"my important notes");
+    export_session(
+        &export_args_force("work", Some(dest.to_str().unwrap()), true),
+        &flags,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(&dest).unwrap(),
+        std::fs::read(session::session_path("work")).unwrap()
+    );
+    session::remove_session("work").await.unwrap();
+    std::env::remove_var("TELE_APP_DIR");
+    drop(_guard);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1195,6 +1384,103 @@ async fn import_session_rejects_invalid_as_name_before_disk() {
         !dir.join("sessions").exists(),
         "invalid target names must create nothing"
     );
+    std::env::remove_var("TELE_APP_DIR");
+    drop(_guard);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn import_session_rejects_foreign_sqlite_as_not_a_session() {
+    let dir = std::env::temp_dir().join(format!("telecli-imp-foreign-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("work.cache.db");
+    {
+        let db = libsql::Builder::new_local(&src).build().await.unwrap();
+        let conn = db.connect().unwrap();
+        conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY)", ())
+            .await
+            .unwrap();
+    }
+    let _guard = crate::config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    seed_test_env(&dir);
+    let flags = test_flags(
+        "account import-session",
+        true,
+        false,
+        &dir.join("config.toml"),
+    );
+    let err = import_session(
+        &import_args(src.to_str().unwrap(), Some("fromcache"), false, false),
+        &flags,
+    )
+    .await
+    .unwrap_err();
+    let msg = err.message();
+    assert!(msg.contains("not a valid session file"), "{msg}");
+    assert!(msg.contains("no Telegram authorization"), "{msg}");
+    assert!(
+        !dir.join("sessions").join("fromcache.session").exists()
+            && !dir
+                .join("sessions")
+                .read_dir()
+                .map(|entries| entries
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().ends_with(".session")))
+                .unwrap_or(false),
+        "a foreign database must never be installed as a session"
+    );
+    std::env::remove_var("TELE_APP_DIR");
+    drop(_guard);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn import_session_registers_the_config_entry() {
+    let dir = std::env::temp_dir().join(format!("telecli-imp-config-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("inbox")).unwrap();
+    let _guard = crate::config::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    seed_test_env(&dir);
+    let src = dir.join("inbox").join("newacct.session");
+    {
+        use grammers_client::session::types::DcOption;
+        use grammers_client::session::Session as _;
+        let s = grammers_client::session::storages::SqliteSession::open(&src)
+            .await
+            .unwrap();
+        s.set_dc_option(&DcOption {
+            id: 2,
+            ipv4: std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 443),
+            ipv6: std::net::SocketAddrV6::new(std::net::Ipv6Addr::LOCALHOST, 443, 0, 0),
+            auth_key: Some([0xA7u8; 256]),
+        })
+        .await
+        .unwrap();
+    }
+    let flags = test_flags(
+        "account import-session",
+        true,
+        false,
+        &dir.join("config.toml"),
+    );
+    import_session(
+        &import_args(src.to_str().unwrap(), None, false, false),
+        &flags,
+    )
+    .await
+    .unwrap();
+    let cfg = config::load_config(Some(&dir.join("config.toml"))).unwrap();
+    assert!(
+        cfg.accounts.contains_key("newacct"),
+        "an imported account must be registered like add/login do: {:?}",
+        cfg.accounts.keys().collect::<Vec<_>>()
+    );
+    session::remove_session("newacct").await.unwrap();
     std::env::remove_var("TELE_APP_DIR");
     drop(_guard);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1346,7 +1632,9 @@ async fn exported_payload_never_contains_auth_key_material() {
         drop(locked);
     }
     let dest = dir.join("leak-probe.session");
-    let exported = session::export_session("keyed", Some(&dest)).await.unwrap();
+    let exported = session::export_session("keyed", Some(&dest), false)
+        .await
+        .unwrap();
     let payload = export_data(&exported);
     assert_eq!(payload["sha256"].as_str().map(str::len), Some(64));
     let rendered = payload.to_string();
@@ -1376,6 +1664,18 @@ async fn import_then_export_via_commands_preserves_bytes() {
     seed_test_env(&dir);
     {
         let locked = session::open_session("origin").await.unwrap();
+        use grammers_client::session::types::DcOption;
+        use grammers_client::session::Session as _;
+        locked
+            .session
+            .set_dc_option(&DcOption {
+                id: 2,
+                ipv4: std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 443),
+                ipv6: std::net::SocketAddrV6::new(std::net::Ipv6Addr::LOCALHOST, 443, 0, 0),
+                auth_key: Some([0xA7u8; 256]),
+            })
+            .await
+            .unwrap();
         drop(locked);
     }
     let backup = dir.join("inbox").join("origin.session");
@@ -2876,6 +3176,51 @@ fn pending_save_leaves_no_tmp_leftovers() {
         .collect();
     assert!(leftovers.is_empty(), "tmp left behind: {leftovers:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn purge_pending_sweeps_differently_cased_leftovers_only() {
+    with_tele_app_env(|dir| async move {
+        let pending = dir.join("pending");
+        std::fs::create_dir_all(&pending).unwrap();
+        for file in [
+            "Work.login.json",
+            "WORK.phone.json",
+            "work.login.json",
+            "workroom.login.json",
+        ] {
+            std::fs::write(pending.join(file), b"{}").unwrap();
+        }
+        purge_pending("work");
+        let left: Vec<String> = std::fs::read_dir(&pending)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, vec!["workroom.login.json".to_string()], "{left:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn logout_refuses_case_variant_of_existing_account() {
+    with_tele_app_env(|dir| async move {
+        std::fs::write(dir.join("config.toml"), "[accounts.work]\n").unwrap();
+        std::fs::create_dir_all(session::session_dir()).unwrap();
+        std::fs::write(session::session_path("work"), b"session").unwrap();
+        let flags = test_flags("account logout", false, false, &dir.join("config.toml"));
+        let err = logout(
+            &LogoutArgs {
+                name: "Work".to_string(),
+            },
+            &flags,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{err}");
+        assert!(err.message().contains("differs only by case"), "{err}");
+        assert!(session::session_path("work").exists());
+    })
+    .await;
 }
 
 #[test]

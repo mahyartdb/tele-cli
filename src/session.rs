@@ -21,7 +21,17 @@ const WINDOWS_RESERVED_DEVICE_NAMES: [&str; 22] = [
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
+// Session, lock, journal, export and tmp sidecar paths all embed the name;
+// past this the longer ones exceed Windows MAX_PATH (os error 123).
+pub const MAX_NAME_LEN: usize = 100;
+
 pub fn validate_name(name: &str) -> Result<(), String> {
+    if name.len() > MAX_NAME_LEN {
+        return Err(format!(
+            "invalid account name: {} bytes, over the {MAX_NAME_LEN}-byte cap",
+            name.len()
+        ));
+    }
     if matches!(name, "all" | "." | "..") {
         return Err(format!("invalid account name {name:?}: reserved"));
     }
@@ -336,6 +346,11 @@ pub(crate) async fn session_has_login(name: &str) -> anyhow::Result<bool> {
     let conn = db
         .connect()
         .map_err(|e| anyhow::anyhow!("failed to connect to session {}: {e}", path.display()))?;
+    // A read that lands in another process's commit window gets SQLITE_BUSY
+    // immediately without a busy timeout; that is a transient "in use", not a
+    // broken session, and doctor must not call it a failure.
+    conn.busy_timeout(std::time::Duration::from_secs(2))
+        .map_err(|e| anyhow::anyhow!("failed to read session {}: {e}", path.display()))?;
     let mut rows = conn
         .query(
             "SELECT 1 FROM peer_info WHERE (subtype & 1) != 0 LIMIT 1",
@@ -347,6 +362,38 @@ pub(crate) async fn session_has_login(name: &str) -> anyhow::Result<bool> {
         .await
         .map(|row| row.is_some())
         .map_err(|e| anyhow::anyhow!("failed to read session {}: {e}", path.display()))
+}
+
+// SqliteSession::open() CREATEs the grammers schema on any SQLite file, so
+// a healthy probe alone accepts any app's database as a session.
+async fn ensure_real_session(path: &Path) -> anyhow::Result<()> {
+    let db = libsql::Builder::new_local(path)
+        .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .build()
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to open session {}: {e}", path.display()))?;
+    let conn = db
+        .connect()
+        .map_err(|e| anyhow::anyhow!("failed to connect to session {}: {e}", path.display()))?;
+    let mut rows = conn
+        .query(
+            "SELECT 1 WHERE EXISTS (SELECT 1 FROM dc_option WHERE length(auth_key) > 0) \
+             OR EXISTS (SELECT 1 FROM peer_info WHERE (subtype & 1) != 0)",
+            (),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to read session {}: {e}", path.display()))?;
+    let is_real = rows
+        .next()
+        .await
+        .map(|row| row.is_some())
+        .map_err(|e| anyhow::anyhow!("failed to read session {}: {e}", path.display()))?;
+    if !is_real {
+        anyhow::bail!(
+            "the file is a valid SQLite database but holds no Telegram authorization (no auth key, no logged-in user); it is not a tele session file"
+        );
+    }
+    Ok(())
 }
 
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\x00";
@@ -447,7 +494,11 @@ async fn checkpoint_session_db(source: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn export_session(name: &str, out: Option<&Path>) -> anyhow::Result<ExportedSession> {
+pub async fn export_session(
+    name: &str,
+    out: Option<&Path>,
+    force: bool,
+) -> anyhow::Result<ExportedSession> {
     validate_name(name).map_err(anyhow::Error::msg)?;
     let source = session_path(name);
     if !source.try_exists()? {
@@ -470,6 +521,12 @@ pub async fn export_session(name: &str, out: Option<&Path>) -> anyhow::Result<Ex
                 dest.display()
             ));
         }
+    }
+    if !force && dest.try_exists()? {
+        return Err(anyhow::anyhow!(
+            "export destination {} already exists; pass --force to overwrite it",
+            dest.display()
+        ));
     }
     if fs_same_file(&dest, &source) {
         return Err(anyhow::anyhow!(
@@ -608,7 +665,11 @@ fn same_file_identity(a: &Path, b: &Path) -> bool {
     }
 }
 
-pub fn resolve_import_name(as_name: Option<&str>, source: &Path) -> anyhow::Result<String> {
+pub fn resolve_import_name(
+    as_name: Option<&str>,
+    source: &Path,
+    config_path: Option<&Path>,
+) -> anyhow::Result<String> {
     let derived;
     let name = match as_name {
         Some(explicit) => explicit,
@@ -627,6 +688,12 @@ pub fn resolve_import_name(as_name: Option<&str>, source: &Path) -> anyhow::Resu
         }
     };
     validate_name(name).map_err(anyhow::Error::msg)?;
+    let cfg = crate::config::load_config(config_path)?;
+    if let Some(existing) = name_collides_existing(&cfg, &session_dir(), name) {
+        anyhow::bail!(
+            "account name {name} differs only by case from existing account {existing}; choose a different name with --as"
+        );
+    }
     Ok(name.to_string())
 }
 
@@ -662,8 +729,9 @@ pub async fn import_session(
     file: &Path,
     as_name: Option<&str>,
     force: bool,
+    config_path: Option<&Path>,
 ) -> anyhow::Result<ImportedSession> {
-    let name = resolve_import_name(as_name, file)?;
+    let name = resolve_import_name(as_name, file, config_path)?;
     ensure_no_clobber(&name, force)?;
     if !file.is_file() {
         return Err(anyhow::anyhow!(
@@ -756,7 +824,7 @@ async fn install_copied_session(
     let probe_result = async {
         let probe = SqliteSession::open(&tmp_path).await?;
         drop(probe);
-        Ok::<(), anyhow::Error>(())
+        ensure_real_session(&tmp_path).await
     }
     .await;
     if let Err(e) = probe_result {
@@ -1162,9 +1230,10 @@ pub async fn convert_telethon_session(
     source: &Path,
     as_name: Option<&str>,
     force: bool,
+    config_path: Option<&Path>,
 ) -> anyhow::Result<ImportedSession> {
     let data = parse_telethon_session(source).await?;
-    let name = resolve_import_name(as_name, source)?;
+    let name = resolve_import_name(as_name, source, config_path)?;
     ensure_no_clobber(&name, force)?;
     let path = write_native_from_telethon(&name, &data, force).await?;
     let bytes = std::fs::metadata(&path)?.len();
@@ -1259,6 +1328,17 @@ mod tests {
     }
 
     #[test]
+    fn validate_name_caps_length_at_one_hundred_bytes() {
+        assert!(validate_name(&"a".repeat(100)).is_ok());
+        let err = validate_name(&"a".repeat(101)).unwrap_err();
+        assert!(err.contains("101 bytes") && err.contains("100"), "{err}");
+        assert!(
+            !err.contains("aaaaaaaaaa"),
+            "the name must not be echoed back: {err}"
+        );
+    }
+
+    #[test]
     fn list_session_names_skips_files_with_invalid_account_names() {
         let _guard = lock_env();
         let dir = test_dir("list-filters-invalid");
@@ -1305,6 +1385,40 @@ mod tests {
         );
         assert_eq!(name_collides_existing(&cfg, &dir, "other"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resolve_import_name_rejects_case_variant_of_existing_account() {
+        let _app = TestAppDir::new("import-name-collision");
+        let cfg_path = _app.dir.join("config.toml");
+        std::fs::write(&cfg_path, "[accounts.work]\n").unwrap();
+        let source = Path::new("Work.session");
+        let err = resolve_import_name(None, source, None).unwrap_err();
+        assert!(err.to_string().contains("differs only by case"), "{err}");
+        std::fs::write(session_path("fromcache"), b"session").unwrap();
+        let err =
+            resolve_import_name(Some("FromCache"), &PathBuf::from("x.session"), None).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("differs only by case from existing account fromcache"),
+            "{err}"
+        );
+        assert_eq!(
+            resolve_import_name(Some("work"), source, None).unwrap(),
+            "work",
+            "the exact spelling is not a collision"
+        );
+        assert_eq!(
+            resolve_import_name(Some("fresh"), source, None).unwrap(),
+            "fresh"
+        );
+        let custom = _app.dir.join("custom.toml");
+        std::fs::write(&custom, "[accounts.other]\n").unwrap();
+        assert_eq!(
+            resolve_import_name(Some("Other"), source, Some(&custom)).unwrap_err().to_string(),
+            "account name Other differs only by case from existing account other; choose a different name with --as",
+            "the collision check must read the config passed with --config"
+        );
     }
 
     fn session_dir_for_test(base: &std::path::Path) -> PathBuf {
@@ -1396,6 +1510,20 @@ mod tests {
         );
         std::env::remove_var("TELE_APP_DIR");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_has_login_errors_on_an_unreadable_session() {
+        let _app = TestAppDir::new("session-has-login-unreadable");
+        std::fs::write(
+            session_path("work"),
+            b"definitely not sqlite, but non-empty",
+        )
+        .unwrap();
+        assert!(
+            session_has_login("work").await.is_err(),
+            "an unreadable session must be Err, which account list reports as \"unknown\""
+        );
     }
 
     #[tokio::test]
@@ -1657,7 +1785,7 @@ mod tests {
             drop(held);
         }
         let dest = out.join("work.session");
-        let exported = export_session("work", Some(&dest)).await.unwrap();
+        let exported = export_session("work", Some(&dest), false).await.unwrap();
         assert_eq!(exported.account, "work");
         assert_eq!(exported.path, dest);
         let source_bytes = std::fs::read(session_path("work")).unwrap();
@@ -1690,7 +1818,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         seed_test_env(&dir);
-        let err = export_session("ghost", None).await.unwrap_err();
+        let err = export_session("ghost", None, false).await.unwrap_err();
         assert!(err.to_string().contains("no session file"), "{err}");
         std::env::remove_var("TELE_APP_DIR");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1710,7 +1838,7 @@ mod tests {
         let dest = dir.join("alias.session");
         std::fs::hard_link(session_path("work"), &dest)
             .expect("hard link must be creatable in the test env");
-        let err = export_session("work", Some(&dest)).await.unwrap_err();
+        let err = export_session("work", Some(&dest), true).await.unwrap_err();
         assert!(
             err.to_string()
                 .contains("destination equals the live session"),
@@ -1736,7 +1864,7 @@ mod tests {
         assert!(!lock_path("work").exists());
         let before = std::fs::read(session_path("work")).unwrap();
         let bad = session_dir().join("bad.session");
-        let err = export_session("work", Some(&bad)).await.unwrap_err();
+        let err = export_session("work", Some(&bad), false).await.unwrap_err();
         assert!(
             err.to_string().contains("must end in .session.export"),
             "{err}"
@@ -1766,7 +1894,7 @@ mod tests {
         seed_test_env(&dir);
         {
             let held = open_session("work").await.unwrap();
-            let err = export_session("work", Some(&out.join("w.session")))
+            let err = export_session("work", Some(&out.join("w.session")), false)
                 .await
                 .unwrap_err();
             assert!(
@@ -1776,7 +1904,7 @@ mod tests {
             assert!(!out.join("w.session").exists(), "nothing may be written");
             drop(held);
         }
-        export_session("work", Some(&out.join("w.session")))
+        export_session("work", Some(&out.join("w.session")), false)
             .await
             .unwrap();
         remove_session("work").await.unwrap();
@@ -1799,7 +1927,7 @@ mod tests {
         let dest = out.join("precious.session");
         std::fs::write(&dest, b"do-not-destroy").unwrap();
         TEST_FAIL_EXPORT_COPY.store(true, std::sync::atomic::Ordering::SeqCst);
-        let err = export_session("work", Some(&dest)).await.unwrap_err();
+        let err = export_session("work", Some(&dest), true).await.unwrap_err();
         assert!(err.to_string().contains("failed to copy session"), "{err}");
         assert_eq!(
             std::fs::read(&dest).unwrap(),
@@ -1823,9 +1951,121 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn export_refuses_existing_destination_without_force() {
+        let _guard = lock_env();
+        let dir = test_dir("export-existing-dest");
+        let out = dir.join("out");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&out).unwrap();
+        seed_test_env(&dir);
+        {
+            let held = open_session("work").await.unwrap();
+            drop(held);
+        }
+        let _ = std::fs::remove_file(lock_path("work"));
+        let dest = out.join("notes.txt");
+        std::fs::write(&dest, b"my important notes").unwrap();
+        let err = export_session("work", Some(&dest), false)
+            .await
+            .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("already exists"), "{msg}");
+        assert!(msg.contains("--force"), "{msg}");
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            b"my important notes",
+            "a refused export must leave the destination untouched"
+        );
+        assert!(
+            !lock_path("work").exists(),
+            "the refusal must run before the live lock is taken"
+        );
+        export_session("work", Some(&dest), true).await.unwrap();
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            std::fs::read(session_path("work")).unwrap(),
+            "--force must replace the destination with the session bytes"
+        );
+        remove_session("work").await.unwrap();
+        std::env::remove_var("TELE_APP_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     async fn sqlite_scaffold(path: &Path) {
         let s = SqliteSession::open(path).await.unwrap();
         drop(s);
+    }
+
+    async fn seed_authorized_locked(session: &SqliteSession) {
+        use grammers_client::session::types::DcOption;
+        use grammers_client::session::Session as _;
+        session
+            .set_dc_option(&DcOption {
+                id: 2,
+                ipv4: SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 443),
+                ipv6: SocketAddrV6::new(std::net::Ipv6Addr::LOCALHOST, 443, 0, 0),
+                auth_key: Some([0xA7u8; 256]),
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn seed_authorized(path: &Path) {
+        let s = SqliteSession::open(path).await.unwrap();
+        seed_authorized_locked(&s).await;
+        drop(s);
+    }
+
+    #[tokio::test]
+    async fn import_rejects_healthy_sqlite_that_is_not_a_session() {
+        let _guard = lock_env();
+        let dir = test_dir("import-foreign-sqlite");
+        let inbox = dir.join("inbox");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&inbox).unwrap();
+        seed_test_env(&dir);
+        let foreign = inbox.join("work.cache.db");
+        let db = libsql::Builder::new_local(&foreign).build().await.unwrap();
+        let conn = db.connect().unwrap();
+        conn.execute(
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY, text TEXT)",
+            (),
+        )
+        .await
+        .unwrap();
+        drop(conn);
+        drop(db);
+        let err = import_session(&foreign, Some("victim"), false, None)
+            .await
+            .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("not a valid session file"), "{msg}");
+        assert!(msg.contains("no Telegram authorization"), "{msg}");
+        assert!(
+            !session_path("victim").exists(),
+            "a foreign database must never be installed as a session"
+        );
+
+        let scaffold = inbox.join("scaffold.session");
+        sqlite_scaffold(&scaffold).await;
+        let err = import_session(&scaffold, Some("victim"), false, None)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no Telegram authorization"),
+            "an empty-schema scaffold is not a session either"
+        );
+        assert!(!session_path("victim").exists());
+
+        seed_authorized(&scaffold).await;
+        import_session(&scaffold, Some("victim"), false, None)
+            .await
+            .unwrap();
+        assert!(session_path("victim").exists(), "a keyed session imports");
+        remove_session("victim").await.unwrap();
+        std::env::remove_var("TELE_APP_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1838,17 +2078,20 @@ mod tests {
         seed_test_env(&dir);
         {
             let held = open_session("origin").await.unwrap();
+            seed_authorized_locked(&held.session).await;
             drop(held);
         }
         let backup = inbox.join("origin.session");
-        let first = export_session("origin", Some(&backup)).await.unwrap();
-        let imported = import_session(&backup, Some("restored"), false)
+        let first = export_session("origin", Some(&backup), false)
+            .await
+            .unwrap();
+        let imported = import_session(&backup, Some("restored"), false, None)
             .await
             .unwrap();
         assert_eq!(imported.account, "restored");
         assert_eq!(imported.bytes, first.bytes);
         let reexport_path = dir.join("reexport.session");
-        let reexport = export_session("restored", Some(&reexport_path))
+        let reexport = export_session("restored", Some(&reexport_path), false)
             .await
             .unwrap();
         assert_eq!(reexport.sha256, first.sha256, "roundtrip identity");
@@ -1857,11 +2100,11 @@ mod tests {
             std::fs::read(&backup).unwrap()
         );
 
-        let err = import_session(&backup, Some("restored"), false)
+        let err = import_session(&backup, Some("restored"), false, None)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("--force to overwrite"), "{err}");
-        import_session(&backup, Some("restored"), true)
+        import_session(&backup, Some("restored"), true, None)
             .await
             .unwrap();
 
@@ -1881,14 +2124,14 @@ mod tests {
         seed_test_env(&dir);
 
         let good = inbox.join("team_a.session");
-        sqlite_scaffold(&good).await;
-        let imported = import_session(&good, None, false).await.unwrap();
+        seed_authorized(&good).await;
+        let imported = import_session(&good, None, false, None).await.unwrap();
         assert_eq!(imported.account, "team_a");
         assert!(session_path("team_a").exists());
 
         let bad = inbox.join("bad name.session");
         std::fs::write(&bad, b"x").unwrap();
-        let err = import_session(&bad, None, false).await.unwrap_err();
+        let err = import_session(&bad, None, false, None).await.unwrap_err();
         assert!(err.to_string().contains("invalid account name"), "{err}");
         assert!(
             !session_path("bad name").exists(),
@@ -1897,7 +2140,7 @@ mod tests {
 
         let no_stem = inbox.join(".hidden");
         sqlite_scaffold(&no_stem).await;
-        let err = import_session(&no_stem, Some("../escape"), false)
+        let err = import_session(&no_stem, Some("../escape"), false, None)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("invalid account name"), "{err}");
@@ -1918,7 +2161,7 @@ mod tests {
         for (tag, body) in [("empty", &b""[..]), ("text", &b"definitely not sqlite"[..])] {
             let junk = inbox.join(format!("{tag}.session"));
             std::fs::write(&junk, body).unwrap();
-            let err = import_session(&junk, Some("victim"), false)
+            let err = import_session(&junk, Some("victim"), false, None)
                 .await
                 .unwrap_err();
             assert!(
@@ -2011,7 +2254,9 @@ mod tests {
 
         let bad = inbox.join("bad.session");
         std::fs::write(&bad, corrupt_sqlite_body()).unwrap();
-        let err = import_session(&bad, Some("work"), true).await.unwrap_err();
+        let err = import_session(&bad, Some("work"), true, None)
+            .await
+            .unwrap_err();
         assert!(
             err.to_string()
                 .to_lowercase()
@@ -2032,7 +2277,7 @@ mod tests {
 
         let fresh_bad = inbox.join("fresh-bad.session");
         std::fs::write(&fresh_bad, corrupt_sqlite_body()).unwrap();
-        let err = import_session(&fresh_bad, Some("x"), false)
+        let err = import_session(&fresh_bad, Some("x"), false, None)
             .await
             .unwrap_err();
         assert!(
@@ -2062,7 +2307,7 @@ mod tests {
             let held = open_session("work").await.unwrap();
             drop(held);
         }
-        let exported = export_session("work", None).await.unwrap();
+        let exported = export_session("work", None, false).await.unwrap();
         assert_eq!(
             exported.path.parent().map(|p| p.to_path_buf()),
             Some(session_dir()),
@@ -2095,7 +2340,7 @@ mod tests {
         std::fs::write(&decoy, b"do-not-touch").unwrap();
         let link = out.join("link.session");
         symlink(&decoy, &link).unwrap();
-        let err = export_session("work", Some(&link)).await.unwrap_err();
+        let err = export_session("work", Some(&link), true).await.unwrap_err();
         assert!(err.to_string().contains("symlink"), "{err}");
         assert_eq!(
             std::fs::read(&decoy).unwrap(),
@@ -2217,10 +2462,10 @@ mod tests {
             drop(held);
         }
         let backup = inbox.join("busy.session");
-        export_session("busy", Some(&backup)).await.unwrap();
+        export_session("busy", Some(&backup), false).await.unwrap();
         {
             let live = open_session("busy").await.unwrap();
-            let err = import_session(&backup, Some("busy"), true)
+            let err = import_session(&backup, Some("busy"), true, None)
                 .await
                 .unwrap_err();
             assert!(
@@ -2427,7 +2672,7 @@ mod tests {
         seed_test_env(&dir);
         let fixture = inbox.join("fromtg.session");
         write_telethon_fixture(&fixture, Some(7)).await;
-        let imported = convert_telethon_session(&fixture, None, false)
+        let imported = convert_telethon_session(&fixture, None, false, None)
             .await
             .unwrap();
         assert_eq!(imported.account, "fromtg");
@@ -2841,7 +3086,7 @@ mod tests {
         std::fs::create_dir_all(&inbox).unwrap();
         seed_test_env(&dir);
         let source = inbox.join("src.session");
-        sqlite_scaffold(&source).await;
+        seed_authorized(&source).await;
         {
             let held = open_session("victim").await.unwrap();
             drop(held);
@@ -2877,7 +3122,7 @@ mod tests {
         let inbox = app.dir.join("inbox");
         std::fs::create_dir_all(&inbox).unwrap();
         let source = inbox.join("src.session");
-        sqlite_scaffold(&source).await;
+        seed_authorized(&source).await;
         std::fs::create_dir_all(session_path("victim")).unwrap();
         let marker = session_path("victim").join("keep");
         std::fs::write(&marker, b"pre-existing-destination").unwrap();
@@ -2925,9 +3170,9 @@ mod tests {
         std::fs::create_dir_all(&inbox).unwrap();
         seed_test_env(&dir);
         let source = inbox.join("src.session");
-        sqlite_scaffold(&source).await;
+        seed_authorized(&source).await;
         let source_len = std::fs::metadata(&source).unwrap().len();
-        let imported = import_session(&source, Some("team_a"), false)
+        let imported = import_session(&source, Some("team_a"), false, None)
             .await
             .unwrap();
         let dest_len = std::fs::metadata(session_path("team_a")).unwrap().len();
@@ -2958,12 +3203,12 @@ mod tests {
         seed_test_env(&dir);
         let fixture = inbox.join("tg.session");
         write_telethon_fixture(&fixture, Some(7)).await;
-        convert_telethon_session(&fixture, Some("fromtg"), false)
+        convert_telethon_session(&fixture, Some("fromtg"), false, None)
             .await
             .unwrap();
         let before = std::fs::read(session_path("fromtg")).unwrap();
         let before_sha = sha256_hex(&before);
-        let err = convert_telethon_session(&fixture, Some("fromtg"), false)
+        let err = convert_telethon_session(&fixture, Some("fromtg"), false, None)
             .await
             .unwrap_err();
         assert!(
@@ -2975,7 +3220,7 @@ mod tests {
             before_sha,
             "refused conversion must leave the existing session untouched"
         );
-        convert_telethon_session(&fixture, Some("fromtg"), true)
+        convert_telethon_session(&fixture, Some("fromtg"), true, None)
             .await
             .unwrap();
         remove_session("fromtg").await.unwrap();

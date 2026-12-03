@@ -196,6 +196,8 @@ pub struct LogoutArgs {
 pub struct RemoveArgs {
     #[arg(long)]
     name: String,
+    #[arg(long, help = "confirm removal of the account's local session files")]
+    yes: bool,
 }
 
 #[derive(Args)]
@@ -207,6 +209,8 @@ pub struct ExportSessionArgs {
         help = "destination path; defaults to <app data>/sessions/<name>.session.export"
     )]
     out: Option<String>,
+    #[arg(long, help = "overwrite an existing export destination")]
+    force: bool,
 }
 
 #[derive(Args)]
@@ -283,7 +287,7 @@ async fn list(flags: &GlobalFlags) -> TeleResult<i32> {
                     "warn",
                     &format!("could not inspect session for {name}: {e:#}"),
                 );
-                "present"
+                "unknown"
             }
         };
         rows.push(serde_json::json!({
@@ -316,6 +320,11 @@ async fn list(flags: &GlobalFlags) -> TeleResult<i32> {
 async fn status(flags: &GlobalFlags) -> TeleResult<i32> {
     if flags.dry_run {
         let mut names = crate::executor::select_accounts(flags)?;
+        if names.is_empty() {
+            return Err(TeleError::Usage(
+                "no accounts selected: use --account <name> or --tag <tag>".to_string(),
+            ));
+        }
         names.sort();
         let outcomes = names
             .iter()
@@ -420,6 +429,23 @@ pub(crate) fn reject_name_collision(
     }
 }
 
+// remove is the way out of a legacy config that already holds two
+// case-variant entries, so only a differently-cased SESSION file blocks it;
+// the colliding config entry is exactly what the user is deleting.
+pub(crate) fn reject_session_case_collision(
+    cfg: &config::AppConfig,
+    dir: &std::path::Path,
+    name: &str,
+) -> TeleResult<()> {
+    match session::name_collides_existing(cfg, dir, name) {
+        Some(existing) if cfg.accounts.contains_key(&existing) && !session::session_path(&existing).exists() => Ok(()),
+        Some(existing) => Err(TeleError::Usage(format!(
+            "account name {name} differs only by case from existing account {existing}; choose a different name"
+        ))),
+        None => Ok(()),
+    }
+}
+
 async fn add(args: &AddArgs, flags: &GlobalFlags) -> TeleResult<i32> {
     session::validate_name(&args.name).map_err(TeleError::Usage)?;
     let path = default_config_path(&flags.config_path)?;
@@ -491,6 +517,11 @@ pub(crate) use login::MAX_CODE_ATTEMPTS;
 
 async fn logout(args: &LogoutArgs, flags: &GlobalFlags) -> TeleResult<i32> {
     if flags.dry_run {
+        reject_name_collision(
+            &config::load_config(flags.config_path.as_deref())?,
+            &session::session_dir(),
+            &args.name,
+        )?;
         log_line("info", "[dry-run] would log out account");
         let would = format!("log out account {}", args.name);
         return crate::executor::finish(
@@ -498,6 +529,11 @@ async fn logout(args: &LogoutArgs, flags: &GlobalFlags) -> TeleResult<i32> {
             &dry_run_envelope(&args.name, &would, &flags.command),
         );
     }
+    reject_name_collision(
+        &config::load_config(flags.config_path.as_deref())?,
+        &session::session_dir(),
+        &args.name,
+    )?;
     let credentials = creds()?;
     let guard =
         ClientGuard::connect(&args.name, credentials.api_id, flags.config_path.as_deref()).await?;
@@ -520,27 +556,55 @@ async fn logout(args: &LogoutArgs, flags: &GlobalFlags) -> TeleResult<i32> {
         &action_envelope(&args.name, data, flags.dry_run, &flags.command),
     )
 }
+fn remove_would(name: &str) -> String {
+    format!("remove account {name} and its session")
+}
+
+fn ensure_known_account(cfg: &config::AppConfig, name: &str) -> TeleResult<()> {
+    if cfg.accounts.contains_key(name) || session::session_path(name).try_exists().unwrap_or(false)
+    {
+        return Ok(());
+    }
+    Err(TeleError::Usage(format!(
+        "unknown account {name}: nothing to remove; run tele account list"
+    )))
+}
+
 async fn remove(args: &RemoveArgs, flags: &GlobalFlags) -> TeleResult<i32> {
     session::validate_name(&args.name).map_err(TeleError::Usage)?;
+    let path = default_config_path(&flags.config_path)?;
+    let sessions_dir = session::session_dir();
     if flags.dry_run {
+        let cfg = config::load_config(Some(&path))?;
+        reject_session_case_collision(&cfg, &sessions_dir, &args.name)?;
+        ensure_known_account(&cfg, &args.name)?;
         log_line("info", "[dry-run] would remove account");
-        let would = format!("remove account {} and its session", args.name);
         return crate::executor::finish(
             flags,
-            &dry_run_envelope(&args.name, &would, &flags.command),
+            &dry_run_envelope(&args.name, &remove_would(&args.name), &flags.command),
         );
     }
-    purge_pending(&args.name);
-    session::remove_session(&args.name).await?;
-    let path = default_config_path(&flags.config_path)?;
+    if !args.yes {
+        let would = remove_would(&args.name);
+        log_line("info", &format!("[no-op] would {would}"));
+        return Err(TeleError::Usage(format!("--yes required: would {would}")));
+    }
+    // The config entry goes first: a config that cannot be read, locked or
+    // written must fail the command before the session is destroyed.
+    let mut removed_from_config = false;
     config::update_config(Some(&path), |cfg| {
-        cfg.accounts.remove(&args.name);
+        reject_session_case_collision(cfg, &sessions_dir, &args.name)?;
+        ensure_known_account(cfg, &args.name)?;
+        removed_from_config = cfg.accounts.remove(&args.name).is_some();
         Ok(())
     })?;
+    purge_pending(&args.name);
+    session::remove_session(&args.name).await?;
     log_line("info", &format!("account {} removed", args.name));
     let data = serde_json::json!({
         "removed": true,
         "config": path.display().to_string(),
+        "config_entry_removed": removed_from_config,
     });
     crate::executor::finish(
         flags,
@@ -593,8 +657,12 @@ async fn export_session(args: &ExportSessionArgs, flags: &GlobalFlags) -> TeleRe
             &dry_run_envelope(&args.name, &would, &flags.command),
         );
     }
-    let exported =
-        session::export_session(&args.name, args.out.as_deref().map(std::path::Path::new)).await?;
+    let exported = session::export_session(
+        &args.name,
+        args.out.as_deref().map(std::path::Path::new),
+        args.force,
+    )
+    .await?;
     let mut data = export_data(&exported);
     if output::machine_mode(flags.json, flags.jsonl) {
         data["warning"] = serde_json::Value::String(session::SESSION_FILE_WARNING.to_string());
@@ -626,30 +694,38 @@ async fn import_session(args: &ImportSessionArgs, flags: &GlobalFlags) -> TeleRe
         session::validate_name(name).map_err(TeleError::Usage)?;
     }
     let file = std::path::PathBuf::from(args.file.trim());
-    if args.from_telethon {
-        if flags.dry_run {
-            let name = session::resolve_import_name(args.as_name.as_deref(), &file)
-                .map_err(|e| TeleError::Usage(format!("{e:#}")))?;
-            let would = format!(
+    let name =
+        session::resolve_import_name(args.as_name.as_deref(), &file, flags.config_path.as_deref())
+            .map_err(|e| TeleError::Usage(format!("{e:#}")))?;
+    if flags.dry_run {
+        let would = if args.from_telethon {
+            format!(
                 "convert Telethon session {} as account {name}",
                 file.display()
-            );
-            return crate::executor::finish(
-                flags,
-                &dry_run_envelope(&name, &would, &flags.command),
-            );
-        }
-        let imported =
-            session::convert_telethon_session(&file, args.as_name.as_deref(), args.force).await?;
-        return finish_import(flags, &imported).await;
-    }
-    if flags.dry_run {
-        let name = session::resolve_import_name(args.as_name.as_deref(), &file)
-            .map_err(|e| TeleError::Usage(format!("{e:#}")))?;
-        let would = format!("import session {} as account {name}", file.display());
+            )
+        } else {
+            format!("import session {} as account {name}", file.display())
+        };
         return crate::executor::finish(flags, &dry_run_envelope(&name, &would, &flags.command));
     }
-    let imported = session::import_session(&file, args.as_name.as_deref(), args.force).await?;
+    let imported = if args.from_telethon {
+        session::convert_telethon_session(
+            &file,
+            args.as_name.as_deref(),
+            args.force,
+            flags.config_path.as_deref(),
+        )
+        .await?
+    } else {
+        session::import_session(
+            &file,
+            args.as_name.as_deref(),
+            args.force,
+            flags.config_path.as_deref(),
+        )
+        .await?
+    };
+    ensure_account_config_entry(&imported.account, flags.config_path.as_deref())?;
     finish_import(flags, &imported).await
 }
 

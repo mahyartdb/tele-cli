@@ -154,6 +154,15 @@ pub async fn run(args: &WizardArgs, flags: &GlobalFlags) -> TeleResult<i32> {
     let dir = crate::config::app_data_dir_checked()?;
     let requested = args.name.as_deref().unwrap_or("personal");
     let name = resolve_account_name(requested).map_err(TeleError::Usage)?;
+    if let Some(existing) = crate::session::name_collides_existing(
+        &crate::config::load_config(flags.config_path.as_deref())?,
+        &crate::session::session_dir(),
+        &name,
+    ) {
+        return Err(TeleError::Usage(format!(
+            "account name {name} differs only by case from existing account {existing}; choose a different name"
+        )));
+    }
     if flags.dry_run {
         let would = format!(
             "guide credential setup for account {name} (api_id/api_hash prompts, .env + config writes)"
@@ -315,5 +324,46 @@ mod tests {
         assert_eq!(render_env_value("abc"), "abc");
         assert_eq!(render_env_value("a b"), "\"a b\"");
         assert_eq!(render_env_value("a#b"), "\"a#b\"");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn dry_run_refuses_case_variant_of_existing_account() {
+        let _guard = crate::config::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir =
+            std::env::temp_dir().join(format!("telecli-wizard-collide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("TELE_APP_DIR", &dir);
+        let config_path = dir.join("config.toml");
+        std::fs::write(&config_path, "[accounts.work]\n").unwrap();
+        let flags = GlobalFlags {
+            account: vec![],
+            tag: vec![],
+            parallel: None,
+            json: false,
+            jsonl: false,
+            dry_run: true,
+            quiet: false,
+            config_path: Some(config_path.clone()),
+            command: "wizard".to_string(),
+        };
+        let args = WizardArgs {
+            name: Some("Work".to_string()),
+        };
+        {
+            let err = run(&args, &flags).await.unwrap_err();
+            std::env::remove_var("TELE_APP_DIR");
+            assert!(matches!(err, TeleError::Usage(_)), "{err}");
+            assert!(err.message().contains("differs only by case"), "{err}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            "[accounts.work]\n",
+            "a refused wizard must not write config"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

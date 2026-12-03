@@ -511,6 +511,27 @@ fn read_config(cfg_path: &std::path::Path) -> anyhow::Result<AppConfig> {
             config_display_name(cfg_path)
         )
     })?;
+    let invalid: Vec<(&str, String)> = cfg
+        .accounts
+        .keys()
+        .filter_map(|name| {
+            crate::session::validate_name(name)
+                .err()
+                .map(|reason| (name.as_str(), reason))
+        })
+        .collect();
+    if !invalid.is_empty() {
+        let listed: Vec<String> = invalid
+            .iter()
+            .map(|(name, reason)| format!("{name:?} ({reason})"))
+            .collect();
+        return Err(anyhow::anyhow!(
+            "{}{}: invalid account name(s) in [accounts.*]: {}; edit the file by hand to rename or remove them",
+            crate::error::CONFIG_PARSE_MARK,
+            config_display_name(cfg_path),
+            listed.join(", ")
+        ));
+    }
     for hint in unknown_key_hints(&text) {
         crate::output::log_line("warn", &hint);
     }
@@ -1095,6 +1116,27 @@ mod tests {
         let err = load_config(Some(&dir)).unwrap_err();
         assert!(matches!(err, TeleError::Config(_)), "{err}");
         assert_eq!(err.exit_code(), crate::error::EXIT_USAGE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_account_names_in_config_fail_at_load() {
+        let dir = atomic_dir("bad-account-name");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[accounts.work]\n[accounts.\"has space\"]\n[accounts.all]\n",
+        )
+        .unwrap();
+        let err = load_config(Some(&path)).unwrap_err();
+        assert!(matches!(err, TeleError::Config(_)), "{err}");
+        assert_eq!(err.exit_code(), crate::error::EXIT_USAGE, "{err}");
+        let msg = err.message();
+        assert!(msg.contains("has space") && msg.contains("all"), "{msg}");
+        assert!(
+            !msg.contains("work"),
+            "a valid name must not be listed: {msg}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

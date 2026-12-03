@@ -35,6 +35,8 @@ pub struct LoginArgs {
 pub(crate) const STAGE_HELP: &str = "run code login stepwise across invocations: begin | code | status | cancel | resend | cancel-code (cancel discards the local pending state only; cancel-code also asks the server to invalidate the sent code)";
 
 pub(crate) const DEFAULT_QR_TIMEOUT_SECS: u64 = 300;
+// Instant + Duration overflows near u64::MAX, panicking after the connect.
+pub(crate) const MAX_QR_TIMEOUT_SECS: u64 = 86_400;
 pub(crate) const TELE_PHONE_ENV: &str = "TELE_PHONE";
 pub(crate) const MAX_CODE_ATTEMPTS: usize = 3;
 pub(crate) const MAX_PASSWORD_ATTEMPTS: usize = 3;
@@ -63,6 +65,11 @@ pub(crate) fn validate_login(
         return Err(TeleError::Usage(
             "--qr-timeout-secs must be greater than 0".to_string(),
         ));
+    }
+    if qr_timeout_secs > MAX_QR_TIMEOUT_SECS {
+        return Err(TeleError::Usage(format!(
+            "--qr-timeout-secs must be at most {MAX_QR_TIMEOUT_SECS}, got {qr_timeout_secs}"
+        )));
     }
     Ok(())
 }
@@ -300,6 +307,21 @@ pub(crate) fn remove_pending_generic(base: &std::path::Path, file: &str) -> Tele
 pub(crate) fn purge_pending(name: &str) {
     let _ = staged_login::remove_pending(name);
     let _ = phone::remove_pending_phone(name);
+    // Pending files are keyed by the account name; on a case-sensitive
+    // filesystem the two removals above miss a differently-cased leftover.
+    let Ok(entries) = std::fs::read_dir(pending_dir_under(&config::app_data_dir())) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.file_name().to_string_lossy().to_string();
+        let is_pending = [".login.json", ".phone.json"].iter().any(|suffix| {
+            file.strip_suffix(suffix)
+                .is_some_and(|stem| stem != name && stem.eq_ignore_ascii_case(name))
+        });
+        if is_pending {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub(crate) async fn login_flow(

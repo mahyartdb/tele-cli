@@ -221,7 +221,9 @@ pub async fn qr_login(
         .await
         .map_err(|e| anyhow::anyhow!("stream updates failed: {e}"))?;
 
-    let overall_deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    let overall_deadline = std::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(timeout_secs))
+        .ok_or_else(|| anyhow::anyhow!("--qr-timeout-secs {timeout_secs}s is too large"))?;
     let mut transient_errors = 0usize;
     let result: anyhow::Result<()> = async {
         loop {

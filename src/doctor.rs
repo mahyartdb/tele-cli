@@ -95,11 +95,12 @@ fn is_lock_held(path: &std::path::Path) -> bool {
     }
 }
 
-fn session_check(dir: &std::path::Path, name: &str) -> Check {
+async fn session_check(dir: &std::path::Path, name: &str) -> Check {
+    let session_name = format!("session:{name}");
     let path = dir.join("sessions").join(format!("{name}.session"));
     if !path.exists() {
         return Check {
-            name: format!("session:{name}"),
+            name: session_name,
             ok: false,
             detail: format!("missing: run tele account login {name}"),
         };
@@ -107,26 +108,37 @@ fn session_check(dir: &std::path::Path, name: &str) -> Check {
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     if size == 0 {
         return Check {
-            name: format!("session:{name}"),
+            name: session_name,
             ok: false,
             detail: "empty file: run tele account login again".to_string(),
+        };
+    }
+    if is_private(&path) == Some(false) {
+        return Check {
+            name: session_name,
+            ok: false,
+            detail: "present, world-accessible: tighten permissions".to_string(),
         };
     }
     let mut detail = format!("present ({size} bytes)");
     if is_lock_held(&dir.join("sessions").join(format!("{name}.session.lock"))) {
         detail.push_str("; locked (possibly in use by another process)");
     }
-    match is_private(&path) {
-        Some(true) | None => Check {
-            name: format!("session:{name}"),
-            ok: true,
-            detail,
-        },
-        Some(false) => Check {
-            name: format!("session:{name}"),
-            ok: false,
-            detail: "present, world-accessible: tighten permissions".to_string(),
-        },
+    let (ok, detail) = match crate::session::session_has_login(name).await {
+        Ok(true) => (true, detail),
+        Ok(false) => (
+            false,
+            "present but not logged in: run tele account login again".to_string(),
+        ),
+        Err(_) => (
+            false,
+            format!("{detail}; unreadable: run tele account login again"),
+        ),
+    };
+    Check {
+        name: session_name,
+        ok,
+        detail,
     }
 }
 
@@ -209,7 +221,7 @@ pub async fn run(flags: &GlobalFlags) -> TeleResult<i32> {
         });
     }
     for name in &names {
-        checks.push(session_check(&dir, name));
+        checks.push(session_check(&dir, name).await);
     }
     let (passed, failed) = summarize(&checks);
     let data = serde_json::json!({
@@ -249,16 +261,42 @@ mod tests {
         dir
     }
 
-    // session_check only reports ok when the session file is private, so the
-    // fixtures must be owner-only. The default umask leaves group/other bits
-    // set, which is what a real session file never has.
-    fn write_private_session(path: &std::path::Path, bytes: &[u8]) {
-        std::fs::write(path, bytes).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    struct SessionFixture {
+        dir: std::path::PathBuf,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for SessionFixture {
+        fn drop(&mut self) {
+            std::env::remove_var("TELE_APP_DIR");
+            let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    // Points TELE_APP_DIR at a temp dir so session_has_login (keyed on the
+    // app data dir) and session_check (keyed on the explicit dir) agree.
+    fn session_fixture(tag: &str) -> SessionFixture {
+        let guard = lock_env();
+        let dir = temp_dir(tag);
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        std::env::set_var("TELE_APP_DIR", &dir);
+        SessionFixture { dir, _guard: guard }
+    }
+
+    async fn write_logged_in_session(name: &str) {
+        use grammers_client::session::types::PeerInfo;
+        use grammers_client::session::Session as _;
+        let held = crate::session::open_session(name).await.unwrap();
+        held.session
+            .cache_peer(&PeerInfo::User {
+                id: 42,
+                auth: None,
+                bot: Some(false),
+                is_self: Some(true),
+            })
+            .await
+            .unwrap();
+        drop(held);
     }
 
     #[test]
@@ -347,61 +385,88 @@ mod tests {
         );
     }
 
-    #[test]
-    fn session_check_missing_names_login_command() {
-        let dir = temp_dir("sess");
-        let check = session_check(&dir, "work");
+    #[tokio::test]
+    async fn session_check_missing_names_login_command() {
+        let fixture = session_fixture("sess");
+        let check = session_check(&fixture.dir, "work").await;
         assert!(!check.ok);
         assert!(check.detail.contains("tele account login work"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn session_check_empty_file_fails() {
-        let dir = temp_dir("sessempty");
-        std::fs::create_dir_all(dir.join("sessions")).unwrap();
-        std::fs::write(dir.join("sessions").join("work.session"), b"").unwrap();
-        assert!(!session_check(&dir, "work").ok);
-        let _ = std::fs::remove_dir_all(&dir);
+    #[tokio::test]
+    async fn session_check_empty_file_fails() {
+        let fixture = session_fixture("sessempty");
+        std::fs::write(fixture.dir.join("sessions").join("work.session"), b"").unwrap();
+        let check = session_check(&fixture.dir, "work").await;
+        assert!(!check.ok);
     }
 
-    #[test]
-    fn session_check_stale_lock_file_is_not_reported_as_locked() {
-        let dir = temp_dir("sessstale");
-        std::fs::create_dir_all(dir.join("sessions")).unwrap();
-        write_private_session(&dir.join("sessions").join("work.session"), &[1u8; 32]);
-        std::fs::write(dir.join("sessions").join("work.session.lock"), b"").unwrap();
-        let check = session_check(&dir, "work");
-        assert!(check.ok);
+    #[tokio::test]
+    async fn session_check_schema_only_file_is_not_logged_in() {
+        let fixture = session_fixture("sessnologin");
+        let held = crate::session::open_session("work").await.unwrap();
+        drop(held);
+        let size = std::fs::metadata(fixture.dir.join("sessions").join("work.session"))
+            .unwrap()
+            .len();
+        assert!(size > 0, "the fixture must be a non-empty schema-only file");
+        let check = session_check(&fixture.dir, "work").await;
+        assert!(
+            !check.ok,
+            "an unauthenticatable session must not pass: {:?}",
+            check.row()
+        );
+        assert!(check.detail.contains("not logged in"), "{}", check.detail);
+    }
+
+    #[tokio::test]
+    async fn session_check_logged_in_session_passes() {
+        let fixture = session_fixture("sessok");
+        write_logged_in_session("work").await;
+        let check = session_check(&fixture.dir, "work").await;
+        assert!(check.ok, "{:?}", check.row());
+        assert!(check.detail.starts_with("present ("), "{}", check.detail);
+    }
+
+    #[tokio::test]
+    async fn session_check_stale_lock_file_is_not_reported_as_locked() {
+        let fixture = session_fixture("sessstale");
+        write_logged_in_session("work").await;
+        assert!(
+            fixture
+                .dir
+                .join("sessions")
+                .join("work.session.lock")
+                .exists(),
+            "open_session leaves the lock file behind"
+        );
+        let check = session_check(&fixture.dir, "work").await;
+        assert!(check.ok, "{:?}", check.row());
         assert!(
             !check.detail.contains("locked"),
             "stale lock file with no holder must not report locked: {}",
             check.detail
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn session_check_held_lock_is_reported_as_locked() {
-        let dir = temp_dir("sessheld");
-        std::fs::create_dir_all(dir.join("sessions")).unwrap();
-        write_private_session(&dir.join("sessions").join("work.session"), &[1u8; 32]);
-        let lock_path = dir.join("sessions").join("work.session.lock");
-        std::fs::write(&lock_path, b"").unwrap();
+    #[tokio::test]
+    async fn session_check_held_lock_is_reported_as_locked() {
+        let fixture = session_fixture("sessheld");
+        write_logged_in_session("work").await;
+        let lock_path = fixture.dir.join("sessions").join("work.session.lock");
         let holder = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&lock_path)
             .unwrap();
         holder.try_lock().unwrap();
-        let check = session_check(&dir, "work");
-        assert!(check.ok);
+        let check = session_check(&fixture.dir, "work").await;
+        assert!(check.ok, "{:?}", check.row());
         assert!(
             check.detail.contains("locked"),
             "held lock must still report locked: {}",
             check.detail
         );
         drop(holder);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
