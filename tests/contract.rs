@@ -3490,20 +3490,34 @@ fn doctor_is_healthy_with_config_env_and_session() {
         "TELE_API_ID=1234567\nTELE_API_HASH=testhashvalue\n",
     )
     .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [dir.join(".env"), dir.join("sessions").join("work.session")] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
     // session health is decided by session_has_login (unit-tested in
     // doctor.rs); the contract fixture only proves the CLI plumbing, so the
-    // dummy session's failure is expected and must be the single failure
-    // reported.
+    // dummy session's failure is expected and must be the only failure.
     let (code, out, err) = run_no_creds(&dir, &["doctor", "--json"]);
     assert_eq!(code, 3, "stderr: {err}");
     let v = parse_json(&out);
-    assert_eq!(v["results"][0]["data"]["failed"], serde_json::json!(1));
     let checks = v["results"][0]["data"]["checks"].as_array().unwrap();
+    let failing: Vec<&str> = checks
+        .iter()
+        .filter(|c| c["ok"] == serde_json::json!(false))
+        .map(|c| c["check"].as_str().unwrap())
+        .collect();
+    assert_eq!(failing, vec!["session:work"], "checks: {checks:?}");
+    assert_eq!(
+        v["results"][0]["data"]["failed"],
+        serde_json::json!(failing.len())
+    );
     let session = checks
         .iter()
         .find(|c| c["check"] == "session:work")
         .expect("session check row");
-    assert_eq!(session["ok"], serde_json::json!(false));
     assert!(
         session["detail"]
             .as_str()
