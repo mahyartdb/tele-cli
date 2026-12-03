@@ -379,6 +379,7 @@ async fn dialog_list_folder_core(
             rows.push(dialog_row(
                 d,
                 crate::serialize::peer_key(peer),
+                peer.id().bot_api_dialog_id(),
                 draft,
                 last_text,
                 last_date,
@@ -554,12 +555,14 @@ fn is_dialog_row(raw: &tl::enums::Dialog) -> bool {
 fn dialog_row(
     d: &tl::types::Dialog,
     chat: serde_json::Value,
+    id_bot_api: Option<i64>,
     draft: String,
     last_message: String,
     last_message_date: Option<String>,
 ) -> serde_json::Value {
     serde_json::json!({
         "chat": chat,
+        "id_bot_api": id_bot_api,
         "unread": d.unread_count,
         "pinned": d.pinned,
         "unread_mark": d.unread_mark,
@@ -851,15 +854,35 @@ fn pin_dry_run_data(target: &str, pinned: bool) -> serde_json::Value {
     )})
 }
 
-fn delete_dry_run_data(target: &str, revoke: bool) -> serde_json::Value {
-    serde_json::json!({
-    "dry_run": true,
-    "chat": target,
-    "revoke": revoke,
-    "would": format!(
-        "delete dialog with chat {target} (leaves channels/groups; clears private-chat history{})",
-        if revoke { " for both sides" } else { "" }
-    )})
+fn delete_dry_run_data(
+    target: &str,
+    revoke: bool,
+    include_self: bool,
+) -> TeleResult<serde_json::Value> {
+    if !include_self && entities::parse_target(target)?.peer_ref == "me" {
+        return Err(TeleError::Usage(
+            saved_messages_refusal(&tl::enums::InputPeer::PeerSelf, false, include_self)
+                .unwrap_or_default()
+                .to_string(),
+        ));
+    }
+    let leaves_only = target.trim().parse::<i64>().is_ok_and(|id| id < 0);
+    let would = if leaves_only {
+        format!(
+            "delete dialog with chat {target} (leaves the group/channel; its history is untouched)"
+        )
+    } else {
+        format!(
+            "delete dialog with chat {target} (a private chat: clears its history{}; a group or channel: leaves it, history untouched)",
+            if revoke { " for both sides" } else { "" }
+        )
+    };
+    Ok(serde_json::json!({
+        "dry_run": true,
+        "chat": target,
+        "revoke": revoke,
+        "would": would
+    }))
 }
 
 async fn delete(args: DeleteArgs, flags: &GlobalFlags) -> TeleResult<i32> {
@@ -872,7 +895,7 @@ async fn delete(args: DeleteArgs, flags: &GlobalFlags) -> TeleResult<i32> {
         let args = args.clone();
         Box::pin(async move {
             if dry_run {
-                return Ok(delete_dry_run_data(&args.chat, args.revoke));
+                return delete_dry_run_data(&args.chat, args.revoke, args.include_self);
             }
             let guard =
                 ClientGuard::connect(&name, creds_api_id()?, config_path.as_deref()).await?;
@@ -1052,11 +1075,23 @@ fn dialog_filter_to_json(filter: &tl::enums::DialogFilter) -> serde_json::Value 
     }
 }
 
-fn folder_create_dry_run_data(title: &str) -> serde_json::Value {
+fn folder_create_dry_run_data(a: &FolderCreateArgs) -> serde_json::Value {
     serde_json::json!({
         "dry_run": true,
-        "title": title,
-        "would": format!("create chat folder {title:?}")})
+        "title": a.title,
+        "contacts": a.contacts,
+        "non_contacts": a.non_contacts,
+        "groups": a.groups,
+        "broadcasts": a.broadcasts,
+        "bots": a.bots,
+        "exclude_muted": a.exclude_muted,
+        "exclude_read": a.exclude_read,
+        "exclude_archived": a.exclude_archived,
+        "emoticon": a.emoticon,
+        "include_chat": a.include_chat,
+        "exclude_chat": a.exclude_chat,
+        "pin_chat": a.pin_chat,
+        "would": format!("create chat folder {:?}", a.title)})
 }
 
 async fn folder_create(args: FolderCreateArgs, flags: &GlobalFlags) -> TeleResult<i32> {
@@ -1069,7 +1104,7 @@ async fn folder_create(args: FolderCreateArgs, flags: &GlobalFlags) -> TeleResul
         let args = args.clone();
         Box::pin(async move {
             if dry_run {
-                return Ok(folder_create_dry_run_data(&args.title));
+                return Ok(folder_create_dry_run_data(&args));
             }
             let guard =
                 ClientGuard::connect(&name, creds_api_id()?, config_path.as_deref()).await?;
@@ -1188,6 +1223,7 @@ fn folder_delete_dry_run_data(id: i32) -> serde_json::Value {
 }
 
 async fn folder_delete(args: FolderDeleteArgs, flags: &GlobalFlags) -> TeleResult<i32> {
+    validate_folder_delete(&args)?;
     crate::executor::require_explicit_selection("dialog folder-delete", flags)?;
     let config_path = flags.config_path.clone();
     let dry_run = flags.dry_run;
@@ -1248,11 +1284,7 @@ fn folder_reorder_dry_run_data(order: &[i32]) -> serde_json::Value {
 }
 
 async fn folder_reorder(args: FolderReorderArgs, flags: &GlobalFlags) -> TeleResult<i32> {
-    if args.order.is_empty() {
-        return Err(TeleError::Usage(
-            "--order must list at least one folder id".to_string(),
-        ));
-    }
+    validate_folder_reorder(&args)?;
     crate::executor::require_explicit_selection("dialog folder-reorder", flags)?;
     let config_path = flags.config_path.clone();
     let dry_run = flags.dry_run;
@@ -1273,11 +1305,61 @@ async fn folder_reorder(args: FolderReorderArgs, flags: &GlobalFlags) -> TeleRes
     crate::executor::finish(flags, &envelope)
 }
 
+fn check_folder_order(order: &[i32], live_ids: &[i32]) -> TeleResult<()> {
+    let mut sorted = order.to_vec();
+    sorted.sort_unstable();
+    if let Some(dup) = sorted
+        .windows(2)
+        .find_map(|w| (w[0] == w[1]).then_some(w[0]))
+    {
+        return Err(TeleError::Usage(format!(
+            "--order lists folder id {dup} more than once; each folder may appear only once"
+        )));
+    }
+    let unknown: Vec<i32> = order
+        .iter()
+        .copied()
+        .filter(|id| !live_ids.contains(id))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(TeleError::Usage(format!(
+            "--order names unknown folder id(s) {unknown:?}; run tele dialog folders to list ids"
+        )));
+    }
+    let missing: Vec<i32> = live_ids
+        .iter()
+        .copied()
+        .filter(|id| !order.contains(id))
+        .collect();
+    if !missing.is_empty() {
+        return Err(TeleError::Usage(format!(
+            "--order must list every folder exactly once; missing folder id(s) {missing:?}"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) async fn dialog_folder_reorder_core(
     shares: &crate::client::ServeShares,
     params: FolderReorderParams,
 ) -> TeleResult<serde_json::Value> {
     shares.rate_limiter.acquire().await;
+    let filters: tl::enums::messages::DialogFilters = shares
+        .client
+        .invoke(&tl::functions::messages::GetDialogFilters {})
+        .await
+        .map_err(tele_invocation)?;
+    let tl::enums::messages::DialogFilters::Filters(f) = filters;
+    let live_ids: Vec<i32> = f
+        .filters
+        .iter()
+        .filter_map(|filter| match filter {
+            tl::enums::DialogFilter::Filter(df) => Some(df.id),
+            tl::enums::DialogFilter::Chatlist(cl) => Some(cl.id),
+            _ => None,
+        })
+        .collect();
+    check_folder_order(&params.order, &live_ids)?;
     let _: bool = shares
         .client
         .invoke(&tl::functions::messages::UpdateDialogFiltersOrder {
@@ -1670,7 +1752,7 @@ pub(crate) fn dialog_serve_routes() -> Vec<crate::commands::serve::OpRoute> {
             Lane::Mutate,
             Some(OP_TIMEOUT_SIMPLE),
             false,
-            false,
+            true,
             true,
             "archive or unarchive a dialog",
             ArchiveParams,
@@ -1691,7 +1773,7 @@ pub(crate) fn dialog_serve_routes() -> Vec<crate::commands::serve::OpRoute> {
             DeleteParams,
             DeleteArgs,
             |a: &DeleteArgs| ChatTarget::parse_flag(&a.chat, "chat").map(|_| ()),
-            |a: &DeleteArgs| Ok::<_, TeleError>(delete_dry_run_data(&a.chat, a.revoke)),
+            |a: &DeleteArgs| delete_dry_run_data(&a.chat, a.revoke, a.include_self),
             run_delete,
             crate::commands::serve::params_schema::<DeleteParams>
         ),
@@ -1745,7 +1827,7 @@ pub(crate) fn dialog_serve_routes() -> Vec<crate::commands::serve::OpRoute> {
             Lane::Mutate,
             Some(OP_TIMEOUT_SIMPLE),
             false,
-            false,
+            true,
             true,
             "pin or unpin a dialog in the chat list",
             PinParams,
@@ -1781,7 +1863,7 @@ pub(crate) fn dialog_serve_routes() -> Vec<crate::commands::serve::OpRoute> {
             FolderCreateParams,
             FolderCreateArgs,
             validate_folder_create,
-            |a: &FolderCreateArgs| Ok::<_, TeleError>(folder_create_dry_run_data(&a.title)),
+            |a: &FolderCreateArgs| Ok::<_, TeleError>(folder_create_dry_run_data(a)),
             run_folder_create,
             crate::commands::serve::params_schema::<FolderCreateParams>
         ),
@@ -1790,7 +1872,7 @@ pub(crate) fn dialog_serve_routes() -> Vec<crate::commands::serve::OpRoute> {
             Lane::Mutate,
             Some(OP_TIMEOUT_SIMPLE),
             false,
-            false,
+            true,
             true,
             "delete a chat folder by id",
             FolderDeleteParams,
@@ -1805,7 +1887,7 @@ pub(crate) fn dialog_serve_routes() -> Vec<crate::commands::serve::OpRoute> {
             Lane::Mutate,
             Some(OP_TIMEOUT_SIMPLE),
             false,
-            false,
+            true,
             true,
             "reorder chat folders by id list",
             FolderReorderParams,
@@ -1851,12 +1933,12 @@ fn validate_folder_create(a: &FolderCreateArgs) -> TeleResult<()> {
     if title.is_empty() {
         return Err(TeleError::Usage("--title must not be empty".to_string()));
     }
-    // Telegram caps folder titles at 12 characters and rejects longer values
-    // with the misleading MESSAGE_TOO_LONG.
-    let chars = title.chars().count();
-    if chars > 12 {
+    // Telegram caps folder titles at 12 UTF-16 units (not chars) and rejects
+    // longer values with the misleading MESSAGE_TOO_LONG.
+    let units = title.encode_utf16().count();
+    if units > 12 {
         return Err(TeleError::Usage(format!(
-            "--title is {chars} characters; Telegram caps folder titles at 12"
+            "--title is {units} UTF-16 units; Telegram caps folder titles at 12"
         )));
     }
     if a.include_chat.is_empty() && a.exclude_chat.is_empty() && a.pin_chat.is_empty() {
@@ -1880,7 +1962,13 @@ fn validate_folder_create(a: &FolderCreateArgs) -> TeleResult<()> {
     Ok(())
 }
 
-fn validate_folder_delete(_a: &FolderDeleteArgs) -> TeleResult<()> {
+fn validate_folder_delete(a: &FolderDeleteArgs) -> TeleResult<()> {
+    if a.id <= 1 {
+        return Err(TeleError::Usage(format!(
+            "--id {} is a system folder (0 = All, 1 = Archive) and cannot be deleted; custom folders have id >= 2",
+            a.id
+        )));
+    }
     Ok(())
 }
 
@@ -1889,6 +1977,22 @@ fn validate_folder_reorder(a: &FolderReorderArgs) -> TeleResult<()> {
         return Err(TeleError::Usage(
             "--order must list at least one folder id".to_string(),
         ));
+    }
+    let mut sorted = a.order.clone();
+    sorted.sort_unstable();
+    if let Some(dup) = sorted
+        .windows(2)
+        .find_map(|w| (w[0] == w[1]).then_some(w[0]))
+    {
+        return Err(TeleError::Usage(format!(
+            "--order lists folder id {dup} more than once; each folder may appear only once"
+        )));
+    }
+    let bad: Vec<i32> = a.order.iter().copied().filter(|id| *id <= 1).collect();
+    if !bad.is_empty() {
+        return Err(TeleError::Usage(format!(
+            "--order names system folder id(s) {bad:?} (0 = All, 1 = Archive); custom folders have id >= 2"
+        )));
     }
     Ok(())
 }
@@ -2125,7 +2229,7 @@ mod tests {
         )
         .unwrap();
         match plan {
-            Plan::DryRun(data) => assert_eq!(data, delete_dry_run_data("@x", true)),
+            Plan::DryRun(data) => assert_eq!(data, delete_dry_run_data("@x", true, false).unwrap()),
             other => panic!("expected dry run plan, got {other:?}"),
         }
 
@@ -2354,6 +2458,7 @@ mod tests {
         let row = dialog_row(
             &rich_dialog(),
             serde_json::json!({"id": 1, "kind": "user"}),
+            Some(1),
             "draft text".to_string(),
             "last message".to_string(),
             Some("2026-08-21T00:00:00+00:00".to_string()),
@@ -2366,6 +2471,7 @@ mod tests {
             [
                 "chat",
                 "draft",
+                "id_bot_api",
                 "last_message",
                 "last_message_date",
                 "pinned",
@@ -2375,6 +2481,7 @@ mod tests {
                 "unread_reactions",
             ]
         );
+        assert_eq!(row["id_bot_api"], 1);
         assert_eq!(row["unread"], 3);
         assert_eq!(row["pinned"], serde_json::json!(true));
         assert_eq!(row["unread_mark"], serde_json::json!(true));
@@ -2396,6 +2503,7 @@ mod tests {
         let row = dialog_row(
             &d,
             serde_json::json!({"id": 1}),
+            Some(1),
             String::new(),
             String::new(),
             None,
@@ -2805,17 +2913,36 @@ mod tests {
 
     #[test]
     fn delete_dry_run_data_echoes_revoke_flag_and_honest_would() {
-        let plain = delete_dry_run_data("@x", false);
+        let plain = delete_dry_run_data("@x", false, false).unwrap();
         assert_eq!(plain["dry_run"], serde_json::json!(true));
         assert_eq!(plain["revoke"], serde_json::json!(false));
         let would = plain["would"].as_str().unwrap();
-        assert!(would.contains("leaves channels/groups"));
-        assert!(would.contains("clears private-chat history"));
-        assert!(!would.contains("both sides"));
+        assert!(
+            would.contains("a private chat: clears its history"),
+            "{would}"
+        );
+        assert!(!would.contains("both sides"), "{would}");
+        assert!(would.contains("a group or channel: leaves it"), "{would}");
 
-        let revoked = delete_dry_run_data("@x", true);
+        let revoked = delete_dry_run_data("@x", true, false).unwrap();
         assert_eq!(revoked["revoke"], serde_json::json!(true));
         assert!(revoked["would"].as_str().unwrap().contains("both sides"));
+
+        let channel = delete_dry_run_data("-1001234567890", true, false).unwrap();
+        let would = channel["would"].as_str().unwrap();
+        assert!(would.contains("leaves the group/channel"), "{would}");
+        assert!(!would.contains("clears"), "{would}");
+        assert!(!would.contains("both sides"), "{would}");
+        assert_eq!(channel["revoke"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn delete_dry_run_refuses_saved_messages_without_include_self() {
+        let err = delete_dry_run_data("me", true, false).unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)));
+        assert!(err.message().contains("--include-self"), "err: {err}");
+        let ok = delete_dry_run_data("me", true, true).unwrap();
+        assert_eq!(ok["chat"], serde_json::json!("me"));
     }
 
     #[tokio::test]
@@ -2998,7 +3125,12 @@ mod tests {
         )
         .unwrap();
         match plan {
-            Plan::DryRun(data) => assert_eq!(data, folder_create_dry_run_data("Work")),
+            Plan::DryRun(data) => {
+                assert_eq!(data["title"], serde_json::json!("Work"));
+                assert_eq!(data["groups"], serde_json::json!(true));
+                assert_eq!(data["contacts"], serde_json::json!(false));
+                assert_eq!(data["exclude_chat"], serde_json::json!([]));
+            }
             other => panic!("expected dry run plan, got {other:?}"),
         }
 
@@ -3156,5 +3288,95 @@ mod tests {
             }
         }
         assert!(validate_folder_create(&base).is_ok());
+    }
+
+    fn reorder_args(order: &[i32]) -> FolderReorderArgs {
+        FolderReorderArgs {
+            order: order.to_vec(),
+        }
+    }
+
+    #[test]
+    fn validate_folder_reorder_refuses_duplicates_and_system_ids_offline() {
+        for order in [&[3, 3, 2][..], &[1, 1, 2, 2], &[0], &[-5], &[1]] {
+            let err = validate_folder_reorder(&reorder_args(order)).unwrap_err();
+            assert!(matches!(err, TeleError::Usage(_)), "{order:?}");
+            assert!(err.message().contains("--order"), "{order:?}: {err}");
+        }
+        assert!(validate_folder_reorder(&reorder_args(&[3, 2])).is_ok());
+    }
+
+    #[test]
+    fn check_folder_order_requires_a_permutation_of_live_ids() {
+        let live = [2, 3, 5];
+        assert!(check_folder_order(&[3, 5, 2], &live).is_ok());
+
+        let err = check_folder_order(&[3, 2], &live).unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)));
+        assert!(err.message().contains("missing folder id(s) [5]"), "{err}");
+
+        let err = check_folder_order(&[3, 2, 5, 9], &live).unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)));
+        assert!(err.message().contains("unknown folder id(s) [9]"), "{err}");
+
+        let err = check_folder_order(&[2, 2, 3, 5], &live).unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)));
+        assert!(err.message().contains("more than once"), "{err}");
+    }
+
+    #[test]
+    fn validate_folder_delete_refuses_system_folder_ids_offline() {
+        for id in [0, 1, -3] {
+            let err = validate_folder_delete(&FolderDeleteArgs { id }).unwrap_err();
+            assert!(matches!(err, TeleError::Usage(_)));
+            assert!(err.message().contains("--id"), "id {id}: {err}");
+        }
+        assert!(validate_folder_delete(&FolderDeleteArgs { id: 2 }).is_ok());
+    }
+
+    #[test]
+    fn folder_create_title_counts_utf16_units_not_chars() {
+        let mut args = FolderCreateArgs {
+            title: "😀😀😀😀😀😀".to_string(),
+            contacts: false,
+            non_contacts: false,
+            groups: true,
+            broadcasts: false,
+            bots: false,
+            exclude_muted: false,
+            exclude_read: false,
+            exclude_archived: false,
+            emoticon: None,
+            include_chat: vec![],
+            exclude_chat: vec![],
+            pin_chat: vec![],
+        };
+        assert!(validate_folder_create(&args).is_ok(), "6 emoji = 12 units");
+        args.title = "😀😀😀😀😀😀😀".to_string();
+        let err = validate_folder_create(&args).unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)));
+        assert!(err.message().contains("12"), "{err}");
+    }
+
+    #[test]
+    fn serve_dialog_delete_plan_refuses_saved_messages_without_include_self() {
+        let msg = usage_error_message(
+            plan_dialog_op(
+                "dialog delete",
+                serde_json::json!({"chat": "me", "dry_run": true}),
+            )
+            .unwrap_err(),
+        );
+        assert!(msg.contains("--include-self"), "{msg}");
+
+        let plan = plan_dialog_op(
+            "dialog delete",
+            serde_json::json!({"chat": "me", "include_self": true, "dry_run": true}),
+        )
+        .unwrap();
+        match plan {
+            Plan::DryRun(data) => assert_eq!(data["chat"], serde_json::json!("me")),
+            other => panic!("expected dry run plan, got {other:?}"),
+        }
     }
 }
