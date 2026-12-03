@@ -1736,15 +1736,26 @@ mod tests {
         std::fs::write(dir.join("messages.jsonl"), b"partial export").unwrap();
 
         let read_err = read_takeout_state(&dir).unwrap_err();
-        assert!(matches!(read_err, TeleError::Usage(_)), "{read_err}");
-        assert!(read_err.message().contains("delete"), "{read_err}");
-        assert!(read_err.message().contains("takeout.json"), "{read_err}");
+        // Match the raw Usage payload: message() scrubs, and a hyphenated
+        // temp-dir name is a 32+ char token run on unix, so the file name
+        // inside the scrubbed text legitimately differs per platform.
+        let TeleError::Usage(raw) = &read_err else {
+            panic!("a corrupt state must be a Usage error: {read_err:?}");
+        };
+        assert!(raw.contains("delete"), "{raw}");
+        assert!(raw.contains("takeout.json"), "{raw}");
+        assert!(
+            raw.contains(dir.to_string_lossy().as_ref()),
+            "the guidance must name the state file's directory: {raw}"
+        );
 
         let err = run_takeout_start_flow(&dir, async { Ok(9i64) })
             .await
             .unwrap_err();
-        assert!(matches!(err, TeleError::Usage(_)), "{err}");
-        assert!(err.message().contains("delete"), "{err}");
+        let TeleError::Usage(raw) = err else {
+            panic!("start over a corrupt state must be a Usage error: {err:?}");
+        };
+        assert!(raw.contains("delete"), "{raw}");
         assert_eq!(
             std::fs::read(dir.join("messages.jsonl")).unwrap(),
             b"partial export",
