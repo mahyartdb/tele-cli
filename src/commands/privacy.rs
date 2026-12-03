@@ -366,6 +366,9 @@ fn validate_set(args: &SetArgs) -> TeleResult<tl::enums::InputPrivacyKey> {
                     "privacy set {name} must name at least one user; got an empty value"
                 )));
             }
+            for t in values {
+                canonical_user_target(t, name.trim_start_matches('-'))?;
+            }
         }
     }
     for (name, values) in [
@@ -402,6 +405,17 @@ fn normalize_raw_target(raw: &str) -> String {
         Ok(n) => n.to_string(),
         Err(_) => s.to_ascii_lowercase(),
     }
+}
+
+fn canonical_user_target(raw: &str, flag: &str) -> TeleResult<String> {
+    crate::chat_target::ChatTarget::parse_flag(raw, flag).map(|t| t.into_string())
+}
+
+fn canonical_user_list(values: Option<&[String]>, flag: &str) -> TeleResult<Vec<String>> {
+    values
+        .map(|vs| vs.iter().map(|t| canonical_user_target(t, flag)).collect())
+        .transpose()
+        .map(|v| v.unwrap_or_default())
 }
 
 fn normalize_target(raw: &str, tag: &str) -> String {
@@ -867,8 +881,8 @@ pub(crate) async fn set_core(
     params: SetParams,
 ) -> TeleResult<serde_json::Value> {
     let tl_key = set_key(&params.key)?;
-    let allow = params.allow.clone().unwrap_or_default();
-    let deny = params.deny.clone().unwrap_or_default();
+    let allow = canonical_user_list(params.allow.as_deref(), "allow")?;
+    let deny = canonical_user_list(params.deny.as_deref(), "deny")?;
     shares.rate_limiter.acquire().await;
     let mut allow_users = Vec::new();
     for target in &allow {
@@ -1909,6 +1923,34 @@ mod tests {
         assert_eq!(normalize_target(" http://t.me/Alice ", "u"), "u:alice");
         assert_eq!(normalize_target("12345", "u"), "u:12345");
         assert_eq!(normalize_target("+989121234567", "u"), "u:989121234567");
+    }
+
+    #[test]
+    fn me_casing_resolves_to_the_same_self_target() {
+        for raw in ["me", "Me", "ME", "@me"] {
+            assert_eq!(canonical_user_target(raw, "allow").unwrap(), "me", "{raw}");
+        }
+    }
+
+    #[test]
+    fn tg_links_in_allow_deny_are_mapped_or_rejected_offline() {
+        assert_eq!(
+            canonical_user_target("tg://user?id=12345", "allow").unwrap(),
+            "12345"
+        );
+        assert_eq!(
+            canonical_user_target("tg://resolve?domain=alice", "allow").unwrap(),
+            "alice"
+        );
+        let args = overlap_args(
+            Some(vec!["tg://user?id=12345".to_string()]),
+            None,
+            Some(vec!["tg://bogus?x=1".to_string()]),
+            None,
+        );
+        let err = validate_set(&args).unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{err}");
+        assert!(err.message().contains("tg://"), "{err}");
     }
 
     #[test]

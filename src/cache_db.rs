@@ -270,6 +270,7 @@ pub async fn search_cache(
     chat_id: Option<i64>,
     limit: u32,
 ) -> TeleResult<Vec<CachedMessage>> {
+    let chat_id = chat_id.map(normalize_chat_id);
     let gate = account_gate(account);
     #[cfg(test)]
     GATE_WAITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -323,6 +324,15 @@ pub async fn search_cache(
         out.push(row_to_message(&row)?);
     }
     Ok(out)
+}
+
+/// Rows are stored under `Peer::id().bare_id()`, so a Bot-API-style `-100…`
+/// (supergroup/channel) or `-…` (basic group) id must be untagged the same
+/// way or the filter never matches. A bare positive id is already in store form.
+fn normalize_chat_id(id: i64) -> i64 {
+    grammers_session::types::PeerId::from_bot_api_dialog_id(id)
+        .and_then(|p| p.bare_id())
+        .unwrap_or(id)
 }
 
 // Wrap the query in double quotes so FTS5 treats it as a phrase, not query
@@ -436,9 +446,14 @@ pub async fn clear_cache(account: &str) -> TeleResult<serde_json::Value> {
         .await
         .map_err(|e| TeleError::Other(format!("cache clear failed: {e}")))?;
     if deleted > 0 {
-        conn.execute_batch("VACUUM")
-            .await
-            .map_err(|e| TeleError::Other(format!("cache vacuum failed: {e}")))?;
+        if let Err(e) = conn.execute_batch("VACUUM").await {
+            crate::output::log_line(
+                "warn",
+                &format!(
+                    "cache vacuum after clear failed (cache is empty; disk space not reclaimed): {e}"
+                ),
+            );
+        }
     }
     Ok(serde_json::json!({ "account": account, "deleted": deleted, "cleared": true }))
 }
@@ -450,6 +465,13 @@ mod tests {
 
     fn test_account(tag: &str) -> String {
         format!("cache-test-{tag}-{}", std::process::id())
+    }
+
+    #[test]
+    fn chat_id_normalizes_bot_api_forms_to_bare_store_ids() {
+        assert_eq!(normalize_chat_id(-1001234567890), 1234567890);
+        assert_eq!(normalize_chat_id(-98765), 98765);
+        assert_eq!(normalize_chat_id(1234567890), 1234567890);
     }
 
     #[test]

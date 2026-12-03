@@ -197,8 +197,15 @@ fn takeout_state_path(dir: &std::path::Path) -> std::path::PathBuf {
 fn write_takeout_state(dir: &std::path::Path, state: &TakeoutStateFile) -> TeleResult<()> {
     crate::fs_util::create_dir_private(dir)?;
     let json = serde_json::to_string_pretty(state)?;
-    crate::fs_util::write_file_private(&takeout_state_path(dir), json.as_bytes())?;
+    crate::fs_util::write_file_atomic_private(&takeout_state_path(dir), json.as_bytes())?;
     Ok(())
+}
+
+fn corrupt_takeout_state_error(path: &std::path::Path, cause: &str) -> TeleError {
+    let path = path.to_string_lossy();
+    TeleError::Usage(format!(
+        "takeout state at {path} exists but cannot be read ({cause}); the local session is unrecoverable and `tele takeout export`/`tele takeout finish` cannot resume from it: delete {path} by hand (a new `tele takeout start` will then clear any partial export beside it, so copy it out first if you need it)"
+    ))
 }
 
 fn read_takeout_state(dir: &std::path::Path) -> TeleResult<TakeoutStateFile> {
@@ -208,16 +215,15 @@ fn read_takeout_state(dir: &std::path::Path) -> TeleResult<TakeoutStateFile> {
             "no takeout session started (run takeout start first)".to_string(),
         ));
     }
-    let json = std::fs::read_to_string(&path)?;
-    let value: serde_json::Value = serde_json::from_str(&json)?;
+    let json = std::fs::read_to_string(&path)
+        .map_err(|e| corrupt_takeout_state_error(&path, &e.to_string()))?;
+    let value: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|e| corrupt_takeout_state_error(&path, &e.to_string()))?;
     let takeout_id = value
         .get("takeout_id")
         .and_then(|v| v.as_i64())
         .ok_or_else(|| {
-            TeleError::Other(format!(
-                "invalid takeout state at {} (run takeout start to renew)",
-                path.to_string_lossy()
-            ))
+            corrupt_takeout_state_error(&path, "takeout_id is missing or not an integer")
         })?;
     let checkpoints = match value.get("checkpoints") {
         Some(serde_json::Value::Object(map)) => map
@@ -233,12 +239,15 @@ fn read_takeout_state(dir: &std::path::Path) -> TeleResult<TakeoutStateFile> {
 }
 
 fn ensure_no_active_takeout(dir: &std::path::Path) -> TeleResult<()> {
-    if read_takeout_state(dir).is_ok() {
-        return Err(TeleError::Other(
-            "active takeout exists; finish it first".to_string(),
-        ));
+    if !takeout_state_path(dir).exists() {
+        return Ok(());
     }
-    Ok(())
+    match read_takeout_state(dir) {
+        Ok(_) => Err(TeleError::Other(
+            "active takeout exists; finish it first".to_string(),
+        )),
+        Err(corrupt) => Err(corrupt),
+    }
 }
 
 fn clear_stale_export_artifacts(dir: &std::path::Path) -> usize {
@@ -279,7 +288,7 @@ fn export_state(dir: &std::path::Path) -> String {
 
 fn export_error_message(dir: &std::path::Path) -> String {
     format!(
-        "takeout export failed; export dir {}: {}; server-side takeout session kept alive for resume: re-run `tele takeout export` to resume automatically from the saved per-dialog checkpoints (completed dialogs are skipped, messages.jsonl is appended; an incomplete final line from the interrupted run is discarded), or `tele takeout finish --abandon` to drop the stale session and clear the local takeout.json so `tele takeout start` works again",
+        "takeout export failed; export dir {}: {}; server-side takeout session kept alive for resume: re-run `tele takeout export` to resume automatically from the saved per-dialog checkpoints (completed dialogs are skipped, messages.jsonl is appended; an incomplete final line from the interrupted run is discarded; if the interruption landed between a page's data write and its checkpoint, the resume re-exports that one page of up to 100 messages as duplicates), or `tele takeout finish --abandon` to drop the stale session and clear the local takeout.json so `tele takeout start` works again",
         dir.to_string_lossy(),
         export_state(dir),
     )
@@ -372,9 +381,12 @@ fn dialog_top_message(dlg: &tl::enums::Dialog) -> i32 {
     }
 }
 
-fn next_dialog_cursor(anchors: &[DialogAnchor]) -> (i32, i32) {
+fn next_dialog_cursor(anchors: &[DialogAnchor], prev_offset_date: i32) -> (i32, i32) {
     match anchors.last() {
-        Some(anchor) => (anchor.top_message, anchor.last_message_date.unwrap_or(0)),
+        Some(anchor) => (
+            anchor.top_message,
+            anchor.last_message_date.unwrap_or(prev_offset_date),
+        ),
         None => (0, 0),
     }
 }
@@ -547,6 +559,7 @@ async fn run_export(
     .map_err(|e| TeleError::Other(e.to_string()))??;
 
     let mut dialogs = Vec::new();
+    let mut skipped_deleted = 0usize;
     let messages_path = dir.join("messages.jsonl");
     let mut messages_file = tokio::task::spawn_blocking(move || {
         if !messages_path.exists() {
@@ -610,21 +623,20 @@ async fn run_export(
             .into_iter()
             .map(|dlg| {
                 let peer_id = PeerId::from(dlg.peer());
-                let peer = peers
-                    .get(&peer_id)
-                    .ok_or_else(|| {
-                        TeleError::Other(format!(
-                            "dialog references peer not in response: {peer_id}"
-                        ))
-                    })
-                    .cloned()?;
+                let peer = peers.get(&peer_id).cloned();
+                if peer.is_none() {
+                    crate::output::log_line(
+                        "warn",
+                        &format!("skipping dialog whose peer is missing from the response (peer id {peer_id}); its messages are not exported"),
+                    );
+                }
                 let last_message = page_messages
                     .iter()
                     .find(|m| raw_peer_from_message(m).map(PeerId::from).as_ref() == Some(&peer_id))
                     .cloned();
-                Ok((dlg, peer, last_message))
+                (dlg, peer, last_message)
             })
-            .collect::<TeleResult<Vec<_>>>()?;
+            .collect::<Vec<_>>();
         page_no += 1;
         report_progress(
             human_progress,
@@ -632,6 +644,9 @@ async fn run_export(
         );
         for (dlg, peer, _) in &entries {
             dialog_index += 1;
+            let Some(peer) = peer else {
+                continue;
+            };
             let chat = crate::serialize::peer_key(peer);
             let chat_name = crate::serialize::peer_name(peer);
             let unread = match dlg {
@@ -712,16 +727,21 @@ async fn run_export(
                 }
                 dialog_peers.extend(build_peers(&guard.client, m_users, m_chats));
                 let mut lines = Vec::with_capacity(msgs.len());
+                let mut written_ids = Vec::with_capacity(msgs.len());
                 for raw in &msgs {
                     if count >= limit {
                         break;
                     }
+                    if matches!(raw, tl::enums::Message::Empty(_)) {
+                        skipped_deleted += 1;
+                        continue;
+                    }
                     let row = raw_message_to_json(raw, &dialog_peers, Some(chat_id))?;
                     lines.push(serde_json::to_string(&row)?);
+                    written_ids.push(raw.id());
                     count += 1;
                 }
                 if !lines.is_empty() {
-                    let written = lines.len();
                     messages_file = tokio::task::spawn_blocking(move || {
                         let mut file = messages_file;
                         for line in &lines {
@@ -733,8 +753,7 @@ async fn run_export(
                     })
                     .await
                     .map_err(|e| TeleError::Other(e.to_string()))??;
-                    let oldest_written =
-                        msgs.iter().take(written).map(|m| m.id()).min().unwrap_or(0);
+                    let oldest_written = written_ids.iter().copied().min().unwrap_or(0);
                     checkpoints.insert(dialog_key.clone(), i64::from(oldest_written));
                     persist_checkpoints(dir, takeout_id, &checkpoints)?;
                 }
@@ -765,15 +784,28 @@ async fn run_export(
             break;
         }
         exclude_pinned = true;
-        let anchors: Vec<DialogAnchor> = entries
+        // The cursor and the offset peer must describe the SAME dialog (TL
+        // requires it), so a dialog whose peer is missing cannot be the anchor.
+        let Some((anchor_dlg, anchor_peer, anchor_last)) = entries
             .iter()
-            .map(|(dlg, _, last_message)| DialogAnchor {
-                top_message: dialog_top_message(dlg),
-                last_message_date: last_message.as_ref().map(raw_message_date),
-            })
-            .collect();
-        (offset_id, offset_date) = next_dialog_cursor(&anchors);
-        let last_peer_ref = crate::entities::peer_ref(&entries[entries.len() - 1].1)
+            .rev()
+            .find_map(|(d, p, m)| p.as_ref().map(|p| (d, p, m)))
+        else {
+            break;
+        };
+        let anchors = [DialogAnchor {
+            top_message: dialog_top_message(anchor_dlg),
+            last_message_date: anchor_last.as_ref().map(raw_message_date),
+        }];
+        let (next_id, next_date) = next_dialog_cursor(&anchors, offset_date);
+        if next_id == offset_id && next_date == offset_date {
+            return Err(TeleError::Other(format!(
+                "takeout dialog pagination stalled at offset_id={offset_id} offset_date={offset_date}: the server would re-serve the same page; resume later with `tele takeout export` (completed dialogs are skipped)"
+            )));
+        }
+        offset_id = next_id;
+        offset_date = next_date;
+        let last_peer_ref = crate::entities::peer_ref(anchor_peer)
             .await
             .map_err(tele_invocation)?;
         offset_peer = last_peer_ref.into();
@@ -788,10 +820,19 @@ async fn run_export(
     })
     .await
     .map_err(|e| TeleError::Other(e.to_string()))??;
+    if skipped_deleted > 0 {
+        crate::output::log_line(
+            "warn",
+            &format!(
+                "skipped {skipped_deleted} deleted message(s) that the server returned as empty"
+            ),
+        );
+    }
     Ok(serde_json::json!({
         "dir": dir.to_string_lossy(),
         "contacts": contacts.len(),
         "dialogs": dialogs.len(),
+        "skipped_deleted": skipped_deleted,
     }))
 }
 
@@ -1233,13 +1274,29 @@ mod tests {
                 last_message_date: None,
             },
         ];
-        assert_eq!(next_dialog_cursor(&anchors), (90, 0));
+        assert_eq!(next_dialog_cursor(&anchors, 0), (90, 0));
         let anchored = [DialogAnchor {
             top_message: 90,
             last_message_date: Some(1_600_000_000),
         }];
-        assert_eq!(next_dialog_cursor(&anchored), (90, 1_600_000_000));
-        assert_eq!(next_dialog_cursor(&[]), (0, 0));
+        assert_eq!(
+            next_dialog_cursor(&anchored, 1_700_000_000),
+            (90, 1_600_000_000)
+        );
+        assert_eq!(next_dialog_cursor(&[], 1_700_000_000), (0, 0));
+    }
+
+    #[test]
+    fn dialog_cursor_carries_previous_page_date_when_top_message_is_missing() {
+        let anchors = [DialogAnchor {
+            top_message: 90,
+            last_message_date: None,
+        }];
+        assert_eq!(
+            next_dialog_cursor(&anchors, 1_700_000_000),
+            (90, 1_700_000_000),
+            "a missing top-message date must not reset offset_date to 0"
+        );
     }
 
     #[test]
@@ -1309,6 +1366,16 @@ mod tests {
         let read = read_takeout_state(&dir).unwrap();
         assert_eq!(read.takeout_id, 5);
         assert_eq!(read.checkpoints.get("-1001234"), Some(&99));
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temp files left behind: {leftovers:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1431,6 +1498,7 @@ mod tests {
         assert!(msg.contains("resume automatically"), "msg: {msg}");
         assert!(msg.contains("per-dialog checkpoints"), "msg: {msg}");
         assert!(msg.contains("incomplete final line"), "msg: {msg}");
+        assert!(msg.contains("re-exports that one page"), "msg: {msg}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1654,6 +1722,54 @@ mod tests {
             takeout_state_path(&dir).exists(),
             "previous state must survive a blocked start"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn corrupt_takeout_state_blocks_start_and_keeps_partial_export() {
+        let dir = temp_dir("corrupt-blocks-start");
+        std::fs::write(
+            takeout_state_path(&dir),
+            b"{\"takeout_id\": 7, \"checkpoints\": {\"100\": 5",
+        )
+        .unwrap();
+        std::fs::write(dir.join("messages.jsonl"), b"partial export").unwrap();
+
+        let read_err = read_takeout_state(&dir).unwrap_err();
+        assert!(matches!(read_err, TeleError::Usage(_)), "{read_err}");
+        assert!(read_err.message().contains("delete"), "{read_err}");
+        assert!(read_err.message().contains("takeout.json"), "{read_err}");
+
+        let err = run_takeout_start_flow(&dir, async { Ok(9i64) })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{err}");
+        assert!(err.message().contains("delete"), "{err}");
+        assert_eq!(
+            std::fs::read(dir.join("messages.jsonl")).unwrap(),
+            b"partial export",
+            "a corrupt state file must not let start delete the partial export"
+        );
+        assert_eq!(
+            std::fs::read(takeout_state_path(&dir)).unwrap(),
+            b"{\"takeout_id\": 7, \"checkpoints\": {\"100\": 5",
+            "the corrupt state must survive so the user can inspect it"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn takeout_state_without_takeout_id_is_unrecoverable() {
+        let dir = temp_dir("corrupt-no-id");
+        std::fs::write(
+            takeout_state_path(&dir),
+            serde_json::to_string_pretty(&serde_json::json!({"checkpoints": {}})).unwrap(),
+        )
+        .unwrap();
+        let err = read_takeout_state(&dir).unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{err}");
+        assert!(err.message().contains("takeout_id"), "{err}");
+        assert!(ensure_no_active_takeout(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

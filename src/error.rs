@@ -234,11 +234,7 @@ fn redact_forms(out: &mut String, secret: &str) {
 }
 
 pub(crate) fn scrub(s: String) -> String {
-    let mut out = if has_ascii_digit(&s) {
-        scrub_short_codes(scrub_phones(s))
-    } else {
-        s
-    };
+    let mut out = s;
     for key in ["TELE_API_HASH", "TELE_API_ID"] {
         if let Ok(v) = std::env::var(key) {
             let t = v.trim().to_string();
@@ -247,6 +243,9 @@ pub(crate) fn scrub(s: String) -> String {
     }
     for secret in CACHED_FILE_SECRETS.iter() {
         redact_forms(&mut out, secret);
+    }
+    if has_ascii_digit(&out) {
+        out = scrub_short_codes(scrub_phones(out));
     }
     if max_token_run(&out) >= 32 {
         out = LONG_TOKEN_RE.replace_all(&out, "[REDACTED]").into_owned();
@@ -910,6 +909,18 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("[REDACTED]"));
+        std::env::remove_var("TELE_API_HASH");
+    }
+
+    #[test]
+    fn scrub_redacts_known_secret_before_phone_runs_inside_it() {
+        let _env_guard = crate::config::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let hash = "ab12345678901cdefab2345678901cde";
+        std::env::set_var("TELE_API_HASH", hash);
+        let out = scrub(format!("parallel_max = \"{hash}\""));
+        assert_eq!(out, "parallel_max = \"[REDACTED]\"");
         std::env::remove_var("TELE_API_HASH");
     }
 

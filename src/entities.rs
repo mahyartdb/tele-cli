@@ -317,8 +317,24 @@ pub fn parse_target(target: &str) -> crate::error::TeleResult<ResolvedTarget> {
             return Ok(rt);
         }
     }
+    match classify_tg_scheme(t) {
+        Some(Target::Numeric(id)) => {
+            return Ok(ResolvedTarget {
+                peer_ref: id.to_string(),
+                msg_id: None,
+            });
+        }
+        Some(Target::Link(username)) => {
+            return Ok(ResolvedTarget {
+                peer_ref: username,
+                msg_id: None,
+            });
+        }
+        Some(_) => return Err(invalid_target_error(target)),
+        None => {}
+    }
     let username = parse_username(t);
-    if username == "me" {
+    if username.eq_ignore_ascii_case("me") {
         return Ok(ResolvedTarget {
             peer_ref: "me".to_string(),
             msg_id: None,
@@ -465,7 +481,7 @@ fn tme_from_path(path: &str) -> TmeLink {
 
 fn link_peer_name(segment: &str) -> String {
     let name = segment.strip_prefix('@').unwrap_or(segment);
-    if name == "me" {
+    if name.eq_ignore_ascii_case("me") {
         "me".to_string()
     } else {
         name.to_string()
@@ -555,7 +571,7 @@ fn classify_target(raw: &str) -> Target {
         TmeLink::NotLink => {}
         TmeLink::Malformed => return Target::Invalid,
         TmeLink::Valid(rt) => {
-            return if rt.peer_ref == "me" {
+            return if rt.peer_ref.eq_ignore_ascii_case("me") {
                 Target::Me
             } else if rt.peer_ref.is_empty() {
                 Target::Invalid
@@ -567,14 +583,45 @@ fn classify_target(raw: &str) -> Target {
             };
         }
     }
+    if let Some(target) = classify_tg_scheme(t) {
+        return target;
+    }
     let username = parse_username(t);
-    if username == "me" {
+    if username.eq_ignore_ascii_case("me") {
         return Target::Me;
     }
     if username.is_empty() {
         return Target::Invalid;
     }
     Target::Username(username.to_string())
+}
+
+/// `tg://` links were falling through to username parsing and resolving as
+/// the username "tg:". Any `tg://` string is handled here: the two real
+/// forms map to their targets, everything else is refused offline.
+fn classify_tg_scheme(raw: &str) -> Option<Target> {
+    let (scheme, rest) = raw.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("tg") || !rest.starts_with("//") {
+        return None;
+    }
+    let (path, query) = rest[2..].split_once('?').unwrap_or((rest, ""));
+    let (kind, wanted) = match path.to_ascii_lowercase().as_str() {
+        "user" => ("user", "id"),
+        "resolve" => ("resolve", "domain"),
+        _ => return Some(Target::Invalid),
+    };
+    let value = query.split('&').find_map(|pair| {
+        let (name, val) = pair.split_once('=')?;
+        name.eq_ignore_ascii_case(wanted).then_some(val)
+    });
+    Some(match (kind, value) {
+        ("user", Some(v)) if v.bytes().all(|b| b.is_ascii_digit()) => match v.parse::<i64>() {
+            Ok(id) if id != 0 => Target::Numeric(id),
+            _ => Target::Invalid,
+        },
+        ("resolve", Some(v)) if !v.is_empty() => Target::Link(v.to_string()),
+        _ => Target::Invalid,
+    })
 }
 
 async fn cached_dialog_ref<S: Session>(session: &S, id: i64) -> Option<PeerRef> {
@@ -1789,11 +1836,42 @@ mod tests {
     }
 
     #[test]
-    fn classify_tg_scheme_mention_form_untouched() {
+    fn classify_tg_user_scheme_maps_to_numeric_id() {
+        assert_eq!(classify_target("tg://user?id=123"), Target::Numeric(123));
+        assert_eq!(classify_target("TG://USER?ID=123"), Target::Numeric(123));
         assert_eq!(
-            classify_target("tg://user?id=123"),
-            Target::Username("tg:".to_string())
+            classify_target("tg://user?id=123&x=1"),
+            Target::Numeric(123)
         );
+    }
+
+    #[test]
+    fn classify_tg_resolve_scheme_maps_to_username() {
+        assert_eq!(
+            classify_target("tg://resolve?domain=durov"),
+            Target::Link("durov".to_string())
+        );
+        assert_eq!(
+            classify_target("tg://resolve?domain=Durov"),
+            Target::Link("Durov".to_string())
+        );
+    }
+
+    #[test]
+    fn classify_unsupported_tg_scheme_is_invalid() {
+        assert_eq!(classify_target("tg://"), Target::Invalid);
+        assert_eq!(classify_target("tg://user"), Target::Invalid);
+        assert_eq!(classify_target("tg://user?id=abc"), Target::Invalid);
+        assert_eq!(classify_target("tg://user?id=0"), Target::Invalid);
+        assert_eq!(classify_target("tg://topic?id=1"), Target::Invalid);
+    }
+
+    #[test]
+    fn classify_me_casing_is_case_insensitive() {
+        assert_eq!(classify_target("ME"), Target::Me);
+        assert_eq!(classify_target("@ME"), Target::Me);
+        assert_eq!(classify_target("t.me/Me"), Target::Me);
+        assert_eq!(classify_target("Telegram.me/ME"), Target::Me);
     }
 
     #[test]
@@ -1957,6 +2035,33 @@ mod tests {
         let rt = parse_target("t.me/me").unwrap();
         assert_eq!(rt.peer_ref, "me");
         assert_eq!(rt.msg_id, None);
+    }
+
+    #[test]
+    fn parse_target_tg_user_link_maps_to_numeric_id() {
+        let rt = parse_target("tg://user?id=12345").unwrap();
+        assert_eq!(rt.peer_ref, "12345");
+        assert_eq!(rt.msg_id, None);
+    }
+
+    #[test]
+    fn parse_target_tg_resolve_link_maps_to_username() {
+        let rt = parse_target("tg://resolve?domain=durov").unwrap();
+        assert_eq!(rt.peer_ref, "durov");
+        assert_eq!(rt.msg_id, None);
+    }
+
+    #[test]
+    fn parse_target_unsupported_tg_link_rejected_offline() {
+        assert!(parse_target("tg://user").is_err());
+        assert!(parse_target("tg://user?id=abc").is_err());
+    }
+
+    #[test]
+    fn parse_target_me_casing_is_canonicalized() {
+        assert_eq!(parse_target("ME").unwrap().peer_ref, "me");
+        assert_eq!(parse_target("@Me").unwrap().peer_ref, "me");
+        assert_eq!(parse_target("t.me/ME").unwrap().peer_ref, "me");
     }
 
     #[test]
