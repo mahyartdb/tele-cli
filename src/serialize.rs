@@ -73,6 +73,23 @@ pub fn ensure_outer_peer_sender(
     }
 }
 
+/// An outgoing DM whose self user is missing from the update bundle carries the
+/// `self_user` sentinel as sender, whose id is unknown and serializes as null.
+pub fn fill_self_sender(row: &mut serde_json::Value, self_id: Option<PeerId>) {
+    let Some(self_id) = self_id else {
+        return;
+    };
+    let sender_id_is_null = row
+        .get("sender")
+        .and_then(|s| s.get("id"))
+        .is_some_and(|v| v.is_null());
+    if sender_id_is_null {
+        let mut sender = peer_id_key(self_id);
+        sender["is_self"] = serde_json::json!(true);
+        row["sender"] = sender;
+    }
+}
+
 pub fn peer_name(peer: &Peer) -> String {
     peer.name()
         .map(|n| n.to_string())
@@ -1694,6 +1711,34 @@ mod tests {
         assert_eq!(row["peer"]["id"], 12345);
         assert_eq!(row["sender"]["id"], 777);
         assert_eq!(row["sender"]["kind"], "user");
+    }
+
+    #[test]
+    fn fill_self_sender_replaces_the_null_id_sentinel_with_the_resolved_self_id() {
+        // Regression: outgoing DMs whose self user is missing from the update
+        // bundle carried `"sender":{"id":null}`.
+        let self_id = grammers_session::types::PeerId::user(8552872518).unwrap();
+        let mut row = serde_json::json!({"sender": peer_id_key(PeerId::self_user())});
+        assert!(row["sender"]["id"].is_null());
+        fill_self_sender(&mut row, Some(self_id));
+        assert_eq!(row["sender"]["id"], 8552872518_i64);
+        assert_eq!(row["sender"]["kind"], "user");
+        assert_eq!(row["sender"]["name"], "8552872518");
+        assert_eq!(row["sender"]["is_self"], true);
+    }
+
+    #[test]
+    fn fill_self_sender_leaves_a_real_sender_and_an_unknown_self_alone() {
+        let self_id = grammers_session::types::PeerId::user(8552872518).unwrap();
+        let mut real = serde_json::json!({"sender": {"id": 42, "kind": "user"}});
+        fill_self_sender(&mut real, Some(self_id));
+        assert_eq!(real["sender"]["id"], 42, "a known sender id must survive");
+        let mut unknown = serde_json::json!({"sender": peer_id_key(PeerId::self_user())});
+        fill_self_sender(&mut unknown, None);
+        assert!(unknown["sender"]["id"].is_null());
+        let mut none = serde_json::json!({"sender": null});
+        fill_self_sender(&mut none, Some(self_id));
+        assert!(none["sender"].is_null());
     }
 
     #[test]

@@ -1199,23 +1199,6 @@ async fn album_buffer_cap_evicts_oldest_and_flushes_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn album_flush_chat_flushes_only_matching_chat() {
-    let mut buf = AlbumBuffer::new();
-    let now = tokio::time::Instant::now();
-    album_ingest("work", &mut buf, member_row(1, 456, 9001), 456, 9001, now);
-    album_ingest("work", &mut buf, member_row(2, 789, 42), 789, 42, now);
-    let flushed = album_flush_chat("work", &mut buf, Some(456));
-    assert_eq!(flushed.len(), 1);
-    assert_eq!(flushed[0]["chat_id"], 456);
-    assert_eq!(buf.len(), 1);
-    assert!(buf.contains_key(&(789, 42)));
-    assert!(album_flush_chat("work", &mut buf, Some(111)).is_empty());
-    let flushed = album_flush_chat("work", &mut buf, None);
-    assert!(flushed.is_empty(), "None targets no chat, flushes nothing");
-    assert_eq!(buf.len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn album_flush_timer_fires_after_quiescence_window() {
     let mut buf = AlbumBuffer::new();
     let now = tokio::time::Instant::now();

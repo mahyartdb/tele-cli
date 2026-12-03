@@ -91,6 +91,48 @@ const ALBUM_BUFFER_CAP: usize = 20;
 const OBSERVED_PEER_CAP: usize = 10_000;
 const GAP_TRACKER_CAP: usize = 10_000;
 const LISTEN_OUTPUT_CAPACITY: usize = 256;
+/// Every top-level key a streamed row can carry, across all event shapes.
+const LISTEN_ROW_FIELDS: &[&str] = &[
+    "event",
+    "account",
+    "chat_id",
+    "ids",
+    "dropped",
+    "id",
+    "date",
+    "out",
+    "peer",
+    "sender",
+    "text",
+    "media",
+    "media_kind",
+    "media_label",
+    "grouped_id",
+    "views",
+    "forwards",
+    "edit_date",
+    "reply_to",
+    "via_bot",
+    "reply_markup",
+    "poll",
+    "todo",
+    "messages",
+    "reason",
+    "expected_pts",
+    "observed_pts",
+    "channel_id",
+    "state",
+    "raw",
+    "service_action",
+    "user_id",
+    "action",
+    "status",
+    "message_id",
+    "data",
+    "data_b64",
+    "dry_run",
+    "would",
+];
 /// grammers hands the client an unbounded update channel: an account task
 /// parked forever on a stalled stdout would let it grow without limit. Past
 /// this budget the row is dropped and counted instead.
@@ -209,11 +251,25 @@ fn sole_chat_label(targets: &[PeerId]) -> Option<i64> {
 }
 
 fn message_sender(msg: &tl::enums::Message) -> Option<PeerId> {
-    match msg {
-        tl::enums::Message::Message(m) => m.from_id.as_ref().map(PeerId::from),
-        tl::enums::Message::Service(m) => m.from_id.as_ref().map(PeerId::from),
-        tl::enums::Message::Empty(_) => None,
-    }
+    let (from_id, peer_id, out) = match msg {
+        tl::enums::Message::Message(m) => (
+            m.from_id.as_ref().map(PeerId::from),
+            Some(PeerId::from(&m.peer_id)),
+            m.out,
+        ),
+        tl::enums::Message::Service(m) => (
+            m.from_id.as_ref().map(PeerId::from),
+            Some(PeerId::from(&m.peer_id)),
+            m.out,
+        ),
+        tl::enums::Message::Empty(_) => (None, None, false),
+    };
+    from_id.or_else(|| {
+        // Telegram omits from_id on private-chat messages since layer 119;
+        // the sender is then the peer itself, or self for outgoing ones.
+        let peer_id = peer_id?;
+        (peer_id.kind() == PeerKind::User).then(|| if out { PeerId::self_user() } else { peer_id })
+    })
 }
 
 fn message_outgoing(msg: &tl::enums::Message) -> Option<bool> {
@@ -304,7 +360,7 @@ async fn resolve_filter(
     chats: &[String],
     senders: &[String],
     direction: Option<Direction>,
-) -> TeleResult<EventFilter> {
+) -> TeleResult<(EventFilter, Option<PeerId>)> {
     let mut resolved_chats = Vec::with_capacity(chats.len());
     for target in chats {
         let peer = crate::entities::resolve_peer(client, session, target)
@@ -313,18 +369,29 @@ async fn resolve_filter(
         resolved_chats.push(peer.id());
     }
     let mut resolved_senders = Vec::with_capacity(senders.len());
+    let mut self_id = None;
     for target in senders {
         let peer = crate::entities::resolve_peer(client, session, target)
             .await
             .map_err(|e| resolution_usage_error("--from", target, &e))?;
+        let is_me = crate::chat_target::ChatTarget::parse_flag(target, "from")?.as_str() == "me";
         resolved_senders.push(peer.id());
+        if is_me {
+            // Telegram omits from_id on outgoing DMs, so the sender is only
+            // known as the self sentinel there; it never equals the real id.
+            resolved_senders.push(PeerId::self_user());
+            self_id = Some(peer.id());
+        }
     }
-    Ok(EventFilter {
-        chats: resolved_chats,
-        senders: resolved_senders,
-        direction,
-        patterns: Vec::new(),
-    })
+    Ok((
+        EventFilter {
+            chats: resolved_chats,
+            senders: resolved_senders,
+            direction,
+            patterns: Vec::new(),
+        },
+        self_id,
+    ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -638,22 +705,6 @@ async fn emit_due_albums(
     Ok(false)
 }
 
-fn album_flush_chat(
-    account: &str,
-    buf: &mut AlbumBuffer,
-    chat_id: Option<i64>,
-) -> Vec<serde_json::Value> {
-    let mut keys: Vec<AlbumKey> = buf
-        .keys()
-        .copied()
-        .filter(|k| Some(k.0) == chat_id)
-        .collect();
-    keys.sort_by_key(|k| (buf[k].deadline, *k));
-    keys.into_iter()
-        .filter_map(|k| buf.remove(&k).map(|p| album_complete(account, &p)))
-        .collect()
-}
-
 /// Rows after the one that triggered a stop, from a list the sweep already
 /// removed from its buffer. They were received off the wire, so emitting them
 /// directly is the only way they survive the stop.
@@ -836,7 +887,11 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
         output::log_line("info", "[dry-run] would stream updates");
         if flags.json || flags.jsonl {
             for name in &names {
-                output::print_json_result(&dry_run_row(&events, name))?;
+                output::print_json_unprojected(&dry_run_projected_row(
+                    &events,
+                    name,
+                    output::output_fields().as_deref(),
+                )?)?;
             }
         }
         return Ok(crate::error::EXIT_OK);
@@ -885,6 +940,7 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                     None
                 };
                 let mut filter = EventFilter::default();
+                let mut self_id = None;
                 let mut targets_resolved = false;
                 let mut failures: u32 = 0;
                 let mut dedupe = ListenDedupe::new(LISTEN_DEDUPE_CAP);
@@ -951,7 +1007,7 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                         break;
                     }
                     if !targets_resolved {
-                        filter = resolve_filter(
+                        let (resolved, resolved_self) = resolve_filter(
                             &guard.client,
                             &guard.session,
                             &chat_targets,
@@ -959,6 +1015,8 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                             direction,
                         )
                         .await?;
+                        filter = resolved;
+                        self_id = resolved_self;
                         filter.patterns = filter_patterns.clone();
                         targets_resolved = true;
                     }
@@ -1216,6 +1274,7 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                             peer,
                                             None,
                                         );
+                                        crate::serialize::fill_self_sender(&mut svc_row, self_id);
                                                                                 if emit_or_stop(&writer, &stopper, &name, &mut album, service_row(
                                             &name, chat_id, svc_row, &svc.action,
                                         )).await? { return Ok(()); }
@@ -1238,6 +1297,7 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                     }
                                 };
                                 crate::serialize::ensure_outer_peer_sender(&mut row, peer, None);
+                                crate::serialize::fill_self_sender(&mut row, self_id);
                                 let grouped = if album_on { album_member(&row) } else { None };
                                 match (grouped, chat_id) {
                                     (Some((member_chat, gid)), _) => {
@@ -1260,14 +1320,6 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                     (None, _) => {
                                         if !new_message_on {
                                             continue;
-                                        }
-                                        let swept = album_flush_chat(&name, &mut album, chat_id);
-                                        if emit_due_albums(
-                                            &writer, &stopper, &name, &mut album, swept,
-                                        )
-                                        .await?
-                                        {
-                                            return Ok(());
                                         }
                                         if emit_or_stop(
                                             &writer,
@@ -1338,6 +1390,7 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                             peer,
                                             None,
                                         );
+                                        crate::serialize::fill_self_sender(&mut svc_row, self_id);
                                                                                 if emit_or_stop(&writer, &stopper, &name, &mut album, service_row(
                                             &name, chat_id, svc_row, &svc.action,
                                         )).await? { return Ok(()); }
@@ -1360,6 +1413,7 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                     }
                                 };
                                 crate::serialize::ensure_outer_peer_sender(&mut row, peer, None);
+                                crate::serialize::fill_self_sender(&mut row, self_id);
                                                                 if emit_or_stop(&writer, &stopper, &name, &mut album, event_row(
                                     "MessageEdited",
                                     &name,
@@ -1480,11 +1534,19 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
             }
         }
     }
+    let unseen_fields = writer.unseen_fields();
     if let Some(err) = writer.finish().await {
         // A non-broken-pipe stdout failure was swallowed as a stopped stream
         // by every account task; without this the run reports success with a
         // truncated output file. Broken pipes stay at exit 0 by convention.
         failed.push(err.exit_code());
+    }
+    for path in unseen_fields {
+        output::log_line(
+            "error",
+            &format!("unknown --fields {path:?}: no streamed row carried that field"),
+        );
+        stopper.request_usage_stop();
     }
     if until.is_some() && stopper.time_up() && stopper.report_until_reached() {
         output::log_line("info", "listen --until reached");
@@ -1518,16 +1580,52 @@ enum EmitOutcome {
     Dropped,
 }
 
-#[derive(Clone)]
 struct ListenWriter {
-    tx: tokio::sync::mpsc::Sender<String>,
+    tx: std::sync::Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<String>>>>,
     dropped: std::sync::Arc<std::sync::Mutex<u32>>,
     error: std::sync::Arc<std::sync::Mutex<Option<TeleError>>>,
     handle: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
+    seen_fields: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
     stall_budget: std::time::Duration,
+    owner: bool,
+}
+
+impl Clone for ListenWriter {
+    fn clone(&self) -> Self {
+        ListenWriter {
+            tx: std::sync::Arc::clone(&self.tx),
+            dropped: std::sync::Arc::clone(&self.dropped),
+            error: std::sync::Arc::clone(&self.error),
+            handle: std::sync::Arc::clone(&self.handle),
+            seen_fields: std::sync::Arc::clone(&self.seen_fields),
+            stall_budget: self.stall_budget,
+            owner: false,
+        }
+    }
+}
+
+impl Drop for ListenWriter {
+    fn drop(&mut self) {
+        // Only the clone run() holds closes the channel: a task clone dropping
+        // must not end the stream for the accounts still emitting.
+        if self.owner {
+            self.close();
+        }
+    }
 }
 
 impl ListenWriter {
+    fn sender(&self) -> Option<tokio::sync::mpsc::Sender<String>> {
+        self.tx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn close(&mut self) {
+        *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// Hand one row to the writer thread, waiting at most `stall_budget`.
     ///
     /// The handoff is bounded because grammers hands the client an UNBOUNDED
@@ -1536,14 +1634,24 @@ impl ListenWriter {
     /// dropped, counted, and surfaced on the next row that is.
     async fn emit(&self, account: &str, value: serde_json::Value) -> TeleResult<EmitOutcome> {
         let pending = self.take_dropped();
-        let line = match stream_row_line_with_dropped(&value, pending) {
-            Ok(line) => line,
-            Err(e) => {
-                self.add_dropped(pending);
-                return Err(e);
+        let line = {
+            let mut seen = self
+                .seen_fields
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match stream_row_line_with_dropped(&value, pending, &mut seen) {
+                Ok(line) => line,
+                Err(e) => {
+                    self.add_dropped(pending);
+                    return Err(e);
+                }
             }
         };
-        match tokio::time::timeout(self.stall_budget, self.tx.send(line)).await {
+        let Some(tx) = self.sender() else {
+            self.add_dropped(pending);
+            return Err(self.writer_error());
+        };
+        match tokio::time::timeout(self.stall_budget, tx.send(line)).await {
             Ok(Ok(())) => Ok(EmitOutcome::Queued),
             Ok(Err(_)) => {
                 self.add_dropped(pending);
@@ -1565,13 +1673,10 @@ impl ListenWriter {
 
     /// Close the writer and wait until every queued row is flushed. Account
     /// tasks must be joined first so their writer clones are gone.
-    async fn finish(self) -> Option<TeleError> {
+    async fn finish(mut self) -> Option<TeleError> {
         let stranded = self.take_dropped();
-        let ListenWriter {
-            tx, error, handle, ..
-        } = self;
-        drop(tx);
-        let handle = handle.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.close();
+        let handle = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
             // The writer thread can be inside a write to a consumer that
             // stopped reading, so the join is bounded: a reader that never
@@ -1606,7 +1711,7 @@ impl ListenWriter {
                 &format!("listen: {stranded} row(s) were dropped before the stream ended"),
             );
         }
-        let err = error.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let err = self.error.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(err) = &err {
             if !err.is_broken_pipe() {
                 output::log_line(
@@ -1621,6 +1726,19 @@ impl ListenWriter {
     fn take_dropped(&self) -> u32 {
         let mut guard = self.dropped.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *guard)
+    }
+
+    /// Requested --fields paths no projected row has carried so far; empty
+    /// while no row has been projected at all.
+    fn unseen_fields(&self) -> Vec<String> {
+        let Some(paths) = output::output_fields() else {
+            return Vec::new();
+        };
+        let seen = self.seen_fields.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.is_empty() {
+            return Vec::new();
+        }
+        output::unseen_field_paths(&paths, &seen)
     }
 
     fn add_dropped(&self, delta: u32) -> u32 {
@@ -1668,11 +1786,13 @@ where
         })
         .expect("spawn listen jsonl writer thread");
     ListenWriter {
-        tx,
+        tx: std::sync::Arc::new(std::sync::Mutex::new(Some(tx))),
         dropped: std::sync::Arc::new(std::sync::Mutex::new(0)),
         error,
         handle: std::sync::Arc::new(std::sync::Mutex::new(Some(handle))),
+        seen_fields: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         stall_budget,
+        owner: true,
     }
 }
 
@@ -1684,20 +1804,27 @@ fn spawn_listen_writer() -> ListenWriter {
     )
 }
 
-fn stream_row_line_with_dropped(value: &serde_json::Value, dropped: u32) -> TeleResult<String> {
+fn stream_row_line_with_dropped(
+    value: &serde_json::Value,
+    dropped: u32,
+    seen: &mut Vec<bool>,
+) -> TeleResult<String> {
     let mut row = value.clone();
     if dropped > 0 {
         if let serde_json::Value::Object(map) = &mut row {
             map.insert("dropped".to_string(), serde_json::Value::from(dropped));
         }
     }
-    let projected = crate::output::apply_output_fields(&row)?;
+    let projected = match output::output_fields() {
+        Some(paths) => output::project_stream_row(&row, &paths, LISTEN_ROW_FIELDS, seen)?,
+        None => row,
+    };
     Ok(serde_json::to_string(&projected)?)
 }
 
 #[cfg(test)]
 fn stream_row_line(value: &serde_json::Value) -> TeleResult<String> {
-    stream_row_line_with_dropped(value, 0)
+    stream_row_line_with_dropped(value, 0, &mut Vec::new())
 }
 
 #[derive(Default)]
@@ -1949,9 +2076,9 @@ enum EmitFailure {
 
 fn on_emit_failure(stopper: &StreamStopper, account: &str, err: &TeleError) -> EmitFailure {
     if matches!(err, TeleError::Usage(_)) {
-        // --fields is one value for the whole run; a row shape without the
-        // requested path makes the projection unusable. Stop every account
-        // instead of streaming only the shapes that happen to match.
+        // --fields is one value for the whole run; a path outside the known
+        // row fields can never be projected, so stop every account instead of
+        // streaming rows that cannot carry it.
         stopper.request_usage_stop();
         return EmitFailure::Usage;
     }
@@ -2230,6 +2357,20 @@ fn dry_run_row(events: &[String], account: &str) -> serde_json::Value {
             "would": would,
         })),
     )
+}
+
+fn dry_run_projected_row(
+    events: &[String],
+    account: &str,
+    paths: Option<&[Vec<String>]>,
+) -> TeleResult<serde_json::Value> {
+    let row = dry_run_row(events, account);
+    let Some(paths) = paths else {
+        return Ok(row);
+    };
+    // The dry-run row carries no live event fields, so every known field
+    // counts as seen and is null-filled rather than dropped.
+    output::project_stream_row(&row, paths, LISTEN_ROW_FIELDS, &mut vec![true; paths.len()])
 }
 
 pub(crate) fn event_row(
@@ -2761,7 +2902,7 @@ mod stopper_tests {
     /// send faces a free slot instead of racing a 200ms budget.
     async fn wait_until_writer_took_the_queued_row(writer: &ListenWriter) {
         for _ in 0..400 {
-            if writer.tx.capacity() > 0 {
+            if writer.sender().is_some_and(|tx| tx.capacity() > 0) {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -2899,6 +3040,49 @@ mod stopper_tests {
             seq: 1,
             message_box: None,
         }
+    }
+
+    fn dm_update(out: bool, from_id: Option<tl::enums::Peer>) -> tl::enums::Update {
+        let mut update = match raw_new_message_update(42, 1_700_000_000) {
+            tl::enums::Update::NewMessage(u) => u,
+            _ => unreachable!("raw_new_message_update builds a NewMessage"),
+        };
+        let tl::enums::Message::Message(m) = &mut update.message else {
+            unreachable!("raw_new_message_update builds a Message");
+        };
+        m.out = out;
+        m.from_id = from_id;
+        tl::enums::Update::NewMessage(update)
+    }
+
+    #[test]
+    fn message_sender_falls_back_like_grammers_for_private_chats() {
+        // Regression: Telegram omits from_id on private-chat messages since
+        // layer 119, so `--from me` never matched an outgoing DM.
+        use super::PeerId;
+        let me = PeerId::self_user();
+        let outgoing = dm_update(true, None);
+        let incoming = dm_update(false, None);
+        assert_eq!(super::update_sender(&outgoing), Some(me));
+        assert_eq!(
+            super::update_sender(&incoming),
+            Some(PeerId::user(7).unwrap()),
+            "an incoming DM's sender is the peer itself"
+        );
+        let explicit = dm_update(
+            true,
+            Some(tl::enums::Peer::User(tl::types::PeerUser { user_id: 99 })),
+        );
+        assert_eq!(
+            super::update_sender(&explicit),
+            Some(PeerId::user(99).unwrap()),
+            "from_id wins over the fallback"
+        );
+        let filter = EventFilter {
+            senders: vec![PeerId::user(7).unwrap(), me],
+            ..EventFilter::default()
+        };
+        assert!(filter.sender_allows(super::update_sender(&outgoing)));
     }
 
     #[tokio::test]
@@ -3440,13 +3624,13 @@ mod stopper_tests {
             .emit("acct", serde_json::json!({"event": "NewMessage"}))
             .await;
         for _ in 0..400 {
-            if writer.tx.is_closed() {
+            if writer.sender().is_none_or(|tx| tx.is_closed()) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(
-            writer.tx.is_closed(),
+            writer.sender().is_none_or(|tx| tx.is_closed()),
             "the writer thread must exit on a write failure"
         );
         let err = writer
@@ -3519,6 +3703,74 @@ mod stopper_tests {
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
+    async fn dropping_the_owner_drains_queued_rows_while_task_clones_live() {
+        // Regression (#38): Ctrl-C drops run()'s writer while the account
+        // tasks' clones are only abort-pending, so the channel never closed
+        // during main's grace window and the queued rows were lost.
+        let _lock = quiet_fields();
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let sink = CapturedLines::default();
+        let writer = super::spawn_writer(
+            {
+                let gate = Arc::clone(&gate);
+                let sink = sink.clone();
+                move || GatedSink { gate, out: sink }
+            },
+            8,
+            std::time::Duration::from_millis(200),
+        );
+        let task_clone = writer.clone();
+        for id in 1..=3 {
+            writer
+                .emit("acct", serde_json::json!({"event": "NewMessage", "id": id}))
+                .await
+                .unwrap();
+        }
+        wait_until_writer_took_the_queued_row(&writer).await;
+        drop(writer);
+        release_gate(&gate);
+        let mut ids = Vec::new();
+        for _ in 0..400 {
+            ids = sink
+                .lines()
+                .iter()
+                .map(|line| {
+                    serde_json::from_str::<serde_json::Value>(line).unwrap()["id"]
+                        .as_i64()
+                        .unwrap()
+                })
+                .collect();
+            if ids.len() == 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(ids, vec![1, 2, 3], "every queued row must reach stdout");
+        assert!(
+            task_clone
+                .emit("acct", serde_json::json!({"event": "NewMessage", "id": 4}))
+                .await
+                .is_err(),
+            "the channel must be closed while a task clone is still alive"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_task_clone_dropping_leaves_the_stream_open() {
+        let _lock = quiet_fields();
+        let (writer, sink) = test_writer(4, std::time::Duration::from_millis(200));
+        drop(writer.clone());
+        writer
+            .emit("acct", serde_json::json!({"event": "NewMessage", "id": 1}))
+            .await
+            .unwrap();
+        let _ = writer.finish().await;
+        assert_eq!(sink.lines().len(), 1, "the owner must still stream");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn a_broken_stdout_releases_the_slot_and_wakes_parked_accounts() {
         // Regression: the emit-error arms returned before the last-slot
         // broadcast, so a broken pipe spent the count budget with no wake-up
@@ -3537,13 +3789,13 @@ mod stopper_tests {
         .expect("the first row is queued before the writer sees the pipe");
         assert!(!first.stop);
         for _ in 0..400 {
-            if writer.tx.is_closed() {
+            if writer.sender().is_none_or(|tx| tx.is_closed()) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(
-            writer.tx.is_closed(),
+            writer.sender().is_none_or(|tx| tx.is_closed()),
             "the writer thread must exit on a broken pipe"
         );
         let second = emit_row_or_stop(
@@ -3615,13 +3867,13 @@ mod stopper_tests {
         .expect("the first row is queued before the writer sees the pipe");
         assert!(!first);
         for _ in 0..400 {
-            if writer.tx.is_closed() {
+            if writer.sender().is_none_or(|tx| tx.is_closed()) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(
-            writer.tx.is_closed(),
+            writer.sender().is_none_or(|tx| tx.is_closed()),
             "the writer thread must exit on a broken pipe"
         );
         let stopped = super::emit_direct(
@@ -3643,11 +3895,12 @@ mod stopper_tests {
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn emit_direct_projection_failure_marks_the_run_as_usage() {
-        // A stop-flush row can be the first row missing the projected path.
-        // It must take the same branch as a normal emit: broadcast the stop
-        // and make the run exit 1, not fall through to a partial exit.
+        // A stop-flush row can be the first row projected. A path outside the
+        // known row fields must take the same branch as a normal emit:
+        // broadcast the stop and make the run exit 1, not fall through to a
+        // partial exit.
         let _lock = quiet_fields();
-        let _fields = crate::output::FieldsTestGuard::set("text");
+        let _fields = crate::output::FieldsTestGuard::set("event,nosuchfield");
         let stopper = StreamStopper::new(None, None, None);
         let (writer, sink) = test_writer(4, std::time::Duration::from_millis(200));
         let err = super::emit_direct(
@@ -3657,7 +3910,7 @@ mod stopper_tests {
             serde_json::json!({"event": "Album", "id": 1}),
         )
         .await
-        .expect_err("a row without the projected path must fail");
+        .expect_err("a row path outside the known fields must fail");
         assert!(matches!(err, TeleError::Usage(_)));
         assert!(
             stopper.usage_failure(),
@@ -3669,6 +3922,101 @@ mod stopper_tests {
         );
         let _ = writer.finish().await;
         assert!(sink.lines().is_empty());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn an_absent_optional_field_streams_and_null_fills_after_it_was_seen() {
+        // Regression: `--fields reply_to` died on the first plain message
+        // (no reply) and took every account down with it.
+        let _lock = quiet_fields();
+        let _fields = crate::output::FieldsTestGuard::set("event,reply_to");
+        let stopper = StreamStopper::new(None, None, None);
+        let (writer, sink) = test_writer(4, std::time::Duration::from_millis(200));
+        let rows = [
+            serde_json::json!({"event": "NewMessage", "reply_to": 5}),
+            serde_json::json!({"event": "NewMessage"}),
+            serde_json::json!({"event": "NewMessage", "reply_to": 9}),
+        ];
+        for row in rows {
+            assert!(
+                !emit_row_or_stop(&writer, &stopper, "acct", row)
+                    .await
+                    .unwrap()
+                    .stop
+            );
+        }
+        assert!(writer.unseen_fields().is_empty());
+        let _ = writer.finish().await;
+        let lines = sink.lines();
+        let projected: Vec<serde_json::Value> = lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            projected,
+            vec![
+                serde_json::json!({"event": "NewMessage", "reply_to": 5}),
+                serde_json::json!({"event": "NewMessage", "reply_to": null}),
+                serde_json::json!({"event": "NewMessage", "reply_to": 9}),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_never_seen_optional_field_is_reported_at_finish_not_mid_stream() {
+        let _lock = quiet_fields();
+        let _fields = crate::output::FieldsTestGuard::set("event,reply_to");
+        let stopper = StreamStopper::new(None, None, None);
+        let (writer, sink) = test_writer(4, std::time::Duration::from_millis(200));
+        for _ in 0..2 {
+            assert!(
+                !emit_row_or_stop(
+                    &writer,
+                    &stopper,
+                    "acct",
+                    serde_json::json!({"event": "NewMessage"})
+                )
+                .await
+                .unwrap()
+                .stop
+            );
+        }
+        assert_eq!(writer.unseen_fields(), vec!["reply_to".to_string()]);
+        let _ = writer.finish().await;
+        assert_eq!(sink.lines().len(), 2, "no row may be lost mid-stream");
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn no_projected_row_means_no_unseen_field_report() {
+        // A quiet stream (--timeout-secs with no events) must not turn every
+        // requested field into an "unknown field" failure at exit.
+        let _lock = quiet_fields();
+        let _fields = crate::output::FieldsTestGuard::set("date");
+        let (writer, _sink) = test_writer(4, std::time::Duration::from_millis(200));
+        assert!(writer.unseen_fields().is_empty());
+        let _ = writer.finish().await;
+    }
+
+    #[test]
+    fn dry_run_fields_validate_against_live_fields_not_the_thin_dry_run_row() {
+        // Regression: `listen --dry-run --fields date` exited 1 although date
+        // exists on every live row.
+        let events = vec!["NewMessage".to_string()];
+        let paths = crate::output::parse_field_paths("event,date,peer.id").unwrap();
+        let row = super::dry_run_projected_row(&events, "work", Some(&paths)).unwrap();
+        assert_eq!(
+            row,
+            serde_json::json!({"event": "NewMessage", "date": null, "peer": {"id": null}})
+        );
+        let typo = crate::output::parse_field_paths("dat").unwrap();
+        let err = super::dry_run_projected_row(&events, "work", Some(&typo)).unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "err: {err}");
+        assert!(err.message().contains("dat"), "err: {err}");
+        let whole = super::dry_run_projected_row(&events, "work", None).unwrap();
+        assert_eq!(whole["dry_run"], true);
     }
 
     #[tokio::test]
@@ -3886,6 +4234,7 @@ mod stopper_tests {
         let line = super::stream_row_line_with_dropped(
             &serde_json::json!({"event": "NewMessage", "id": 1}),
             2,
+            &mut Vec::new(),
         )
         .expect("the stamped drop count must be projectable");
         assert_eq!(

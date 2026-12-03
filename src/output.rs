@@ -12,7 +12,7 @@ pub fn set_output_fields(spec: &str) -> crate::error::TeleResult<()> {
     Ok(())
 }
 
-fn output_fields() -> Option<Vec<Vec<String>>> {
+pub(crate) fn output_fields() -> Option<Vec<Vec<String>>> {
     OUTPUT_FIELDS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -134,6 +134,55 @@ fn unknown_field_error(path: &[String]) -> crate::error::TeleError {
         "unknown --fields {:?}: no result carries that field",
         path.join(".")
     ))
+}
+
+/// Project one streaming row. A path outside `known` is a typo and fails at
+/// once; a known path that is merely absent on this row is null-filled once it
+/// has been seen on an earlier row (`seen` tracks that per path, and an empty
+/// `seen` means no row has been projected yet).
+pub fn project_stream_row(
+    value: &serde_json::Value,
+    paths: &[Vec<String>],
+    known: &[&str],
+    seen: &mut Vec<bool>,
+) -> crate::error::TeleResult<serde_json::Value> {
+    if let Some(path) = paths.iter().find(|path| {
+        path.first()
+            .is_some_and(|first| !known.contains(&first.as_str()))
+    }) {
+        return Err(unknown_field_error(path));
+    }
+    seen.resize(paths.len(), false);
+    let mut out = serde_json::Map::new();
+    for (index, path) in paths.iter().enumerate() {
+        let mut current = value;
+        let mut found = true;
+        for part in path {
+            match current.get(part) {
+                Some(next) => current = next,
+                None => {
+                    found = false;
+                    break;
+                }
+            }
+        }
+        if found {
+            seen[index] = true;
+            insert_field_path(&mut out, path, current.clone());
+        } else if seen[index] {
+            insert_field_path(&mut out, path, serde_json::Value::Null);
+        }
+    }
+    Ok(serde_json::Value::Object(out))
+}
+
+pub fn unseen_field_paths(paths: &[Vec<String>], seen: &[bool]) -> Vec<String> {
+    paths
+        .iter()
+        .zip(seen)
+        .filter(|(_, seen)| !**seen)
+        .map(|(path, _)| path.join("."))
+        .collect()
 }
 
 pub fn apply_output_fields(
@@ -319,8 +368,19 @@ pub fn print_json_to(
     w: &mut impl std::io::Write,
     value: &serde_json::Value,
 ) -> crate::error::TeleResult<()> {
-    let projected = apply_output_fields(value)?;
-    let line = serde_json::to_string(&projected)?;
+    write_json_line(w, &apply_output_fields(value)?)
+}
+
+/// Print a row the caller has already projected, bypassing `--fields`.
+pub fn print_json_unprojected(value: &serde_json::Value) -> crate::error::TeleResult<()> {
+    write_json_line(&mut std::io::stdout(), value)
+}
+
+fn write_json_line(
+    w: &mut impl std::io::Write,
+    value: &serde_json::Value,
+) -> crate::error::TeleResult<()> {
+    let line = serde_json::to_string(value)?;
     writeln!(w, "{line}")?;
     w.flush()?;
     Ok(())
@@ -957,6 +1017,79 @@ mod tests {
         let _guard = FieldsTestGuard::set("would");
         let value = serde_json::json!({"ok": false, "results": []});
         assert_eq!(apply_output_fields(&value).unwrap(), value);
+    }
+
+    #[test]
+    fn project_stream_row_rejects_a_path_outside_the_known_fields_at_once() {
+        let paths = parse_field_paths("event,nosuchfield").unwrap();
+        let err = project_stream_row(
+            &serde_json::json!({"event": "NewMessage"}),
+            &paths,
+            &["event", "reply_to"],
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, crate::error::TeleError::Usage(_)),
+            "err: {err}"
+        );
+        assert!(err.message().contains("nosuchfield"), "err: {err}");
+    }
+
+    #[test]
+    fn project_stream_row_null_fills_an_absent_known_path_only_after_it_was_seen() {
+        let paths = parse_field_paths("reply_to,peer.id").unwrap();
+        let known = ["event", "reply_to", "peer"];
+        let mut seen = Vec::new();
+        let first = project_stream_row(
+            &serde_json::json!({"event": "NewMessage"}),
+            &paths,
+            &known,
+            &mut seen,
+        )
+        .unwrap();
+        assert_eq!(
+            first,
+            serde_json::json!({}),
+            "an absent path on the first row is skipped, not failed"
+        );
+        let with_reply = project_stream_row(
+            &serde_json::json!({"event": "NewMessage", "reply_to": 5}),
+            &paths,
+            &known,
+            &mut seen,
+        )
+        .unwrap();
+        assert_eq!(with_reply, serde_json::json!({"reply_to": 5}));
+        let after = project_stream_row(
+            &serde_json::json!({"event": "NewMessage", "peer": {"id": 7}}),
+            &paths,
+            &known,
+            &mut seen,
+        )
+        .unwrap();
+        assert_eq!(
+            after,
+            serde_json::json!({"reply_to": null, "peer": {"id": 7}})
+        );
+        assert_eq!(
+            unseen_field_paths(&paths, &seen),
+            Vec::<String>::new(),
+            "both paths were seen across the three rows"
+        );
+        let mut seen2 = Vec::new();
+        project_stream_row(
+            &serde_json::json!({"event": "NewMessage", "peer": {"id": 1}}),
+            &paths,
+            &known,
+            &mut seen2,
+        )
+        .unwrap();
+        assert_eq!(
+            unseen_field_paths(&paths, &seen2),
+            vec!["reply_to".to_string()],
+            "reply_to never appeared on any row"
+        );
     }
 
     #[test]
