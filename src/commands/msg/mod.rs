@@ -1495,6 +1495,11 @@ pub(crate) async fn read_core(
 
 pub(crate) fn validate_react(args: &ReactArgs) -> TeleResult<()> {
     crate::chat_target::ChatTarget::parse_flag(args.chat.as_str(), "chat")?;
+    if args.id <= 0 {
+        return Err(TeleError::Usage(
+            "--id must be a positive message ID".to_string(),
+        ));
+    }
     if args.reaction.is_some() && args.remove {
         return Err(TeleError::Usage(
             "use --reaction or --remove, not both".to_string(),

@@ -114,6 +114,19 @@ pub(crate) fn validate_send(args: &SendArgs) -> TeleResult<()> {
                 "--split must be between 1 and 4096 UTF-16 units".to_string(),
             ));
         }
+        if args.format == "markdown" {
+            return Err(TeleError::Usage(
+                "--split cannot be combined with --format markdown: chunks are cut on a raw UTF-16 boundary and would split markup mid-token; send the chunks separately or use --format plain"
+                    .to_string(),
+            ));
+        }
+    }
+    if let Some(reply) = args.reply {
+        if reply <= 0 {
+            return Err(TeleError::Usage(
+                "--reply must be a positive message ID".to_string(),
+            ));
+        }
     }
     if let Some(topic) = args.topic {
         if topic <= 0 {

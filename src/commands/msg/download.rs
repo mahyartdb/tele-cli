@@ -373,6 +373,32 @@ pub(crate) fn resume_should_skip(msg_id: i32, point: &ResumePoint) -> bool {
     msg_id >= point.last_message_id && msg_id <= point.max_seen_id
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanDecision {
+    Download,
+    Skip,
+    Stop,
+}
+
+pub(crate) fn bulk_scan_decision(
+    date_ts: i64,
+    until_ts: Option<i64>,
+    since_ts: Option<i64>,
+    limit_reached: bool,
+) -> ScanDecision {
+    if until_ts.is_some_and(|u| date_ts > u) {
+        return ScanDecision::Skip;
+    }
+    if since_ts.is_some_and(|s| date_ts < s) {
+        return ScanDecision::Stop;
+    }
+    if limit_reached {
+        ScanDecision::Stop
+    } else {
+        ScanDecision::Download
+    }
+}
+
 pub(crate) async fn load_checkpoint(path: &std::path::Path) -> Option<ResumePoint> {
     let raw = tokio::fs::read_to_string(path).await.ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -459,24 +485,26 @@ pub(crate) async fn download_bulk_core(
     let mut floor = resume.map(|r| r.last_message_id);
     while let Some(msg) = iter.next().await.map_err(tele_invocation)? {
         scanned += 1;
-        if max_seen.is_none_or(|m| msg.id() > m) {
-            max_seen = Some(msg.id());
-        }
         if let Some(point) = resume {
             if resume_should_skip(msg.id(), &point) {
                 continue;
             }
         }
-        let date = msg.date();
-        if until.is_some_and(|u| date.timestamp() > u.timestamp()) {
-            continue;
+        match bulk_scan_decision(
+            msg.date().timestamp(),
+            until.map(|u| u.timestamp()),
+            since.map(|s| s.timestamp()),
+            processed >= scan_limit,
+        ) {
+            ScanDecision::Skip => continue,
+            ScanDecision::Stop => {
+                truncated = true;
+                break;
+            }
+            ScanDecision::Download => {}
         }
-        if since.is_some_and(|s| date.timestamp() < s.timestamp()) {
-            break;
-        }
-        if processed >= scan_limit {
-            truncated = true;
-            break;
+        if max_seen.is_none_or(|m| msg.id() > m) {
+            max_seen = Some(msg.id());
         }
         processed += 1;
         served += 1;

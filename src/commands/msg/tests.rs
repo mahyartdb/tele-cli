@@ -1468,6 +1468,33 @@ fn react_requires_reaction_or_remove() {
 }
 
 #[test]
+fn validate_react_rejects_nonpositive_id() {
+    for bad in [0, -1] {
+        let args = ReactArgs {
+            chat: crate::chat_target::ChatTarget::new_unchecked("me".to_string()),
+            id: bad,
+            reaction: Some("+1".to_string()),
+            remove: false,
+        };
+        assert!(
+            matches!(validate_react(&args), Err(TeleError::Usage(m)) if m.contains("--id")),
+            "id {bad} must fail as usage"
+        );
+    }
+    let params = ReactParams {
+        chat: "me".to_string(),
+        id: 0,
+        reaction: None,
+        remove: true,
+        dry_run: false,
+    };
+    assert!(matches!(
+        validate_react(&ReactArgs::from(&params)),
+        Err(TeleError::Usage(_))
+    ));
+}
+
+#[test]
 fn markdown_accepts_angle_bracket_link_dest() {
     let mut args = send_args("markdown");
     args.text = Some("[x](<tg://user?id=12345678>)".to_string());
@@ -2619,6 +2646,43 @@ fn validate_send_rejects_nonpositive_topic() {
     assert!(matches!(validate_send(&args), Err(TeleError::Usage(_))));
     args.topic = Some(7);
     assert!(validate_send(&args).is_ok());
+}
+
+#[test]
+fn validate_send_rejects_nonpositive_reply() {
+    let mut args = send_args("plain");
+    args.reply = Some(0);
+    assert!(
+        matches!(validate_send(&args), Err(TeleError::Usage(m)) if m.contains("--reply")),
+        "reply 0 must fail offline"
+    );
+    args.reply = Some(-3);
+    assert!(matches!(validate_send(&args), Err(TeleError::Usage(_))));
+    args.reply = Some(7);
+    assert!(validate_send(&args).is_ok());
+    let params = SendParams {
+        reply: Some(0),
+        ..SendParams::from(&args)
+    };
+    assert!(matches!(
+        validate_send(&SendArgs::from(&params)),
+        Err(TeleError::Usage(_))
+    ));
+}
+
+#[test]
+fn validate_send_rejects_split_with_markdown() {
+    let mut args = send_args("markdown");
+    args.split = Some(4096);
+    assert!(
+        matches!(validate_send(&args), Err(TeleError::Usage(m)) if m.contains("--split") && m.contains("markdown")),
+        "split + markdown would cut markup mid-token"
+    );
+    args.split = None;
+    assert!(validate_send(&args).is_ok(), "markdown alone still sends");
+    args.split = Some(4096);
+    args.format = "plain".to_string();
+    assert!(validate_send(&args).is_ok(), "plain --split keeps working");
 }
 
 #[test]
@@ -5400,6 +5464,58 @@ fn resume_should_skip_covers_both_bounds_inclusively() {
     assert!(
         !download::resume_should_skip(500, &inverted),
         "an inverted checkpoint window can never silently skip the gap"
+    );
+}
+
+fn simulate_bulk_scan(
+    ids: &[(i32, i64)],
+    until_ts: Option<i64>,
+    resume: Option<ResumePoint>,
+) -> (Vec<i32>, Option<ResumePoint>) {
+    let mut handled = Vec::new();
+    let mut max_seen = None::<i32>;
+    let mut floor = resume.map(|r| r.last_message_id);
+    for (id, date_ts) in ids {
+        if let Some(point) = resume {
+            if download::resume_should_skip(*id, &point) {
+                continue;
+            }
+        }
+        match download::bulk_scan_decision(*date_ts, until_ts, None, false) {
+            download::ScanDecision::Download => {}
+            download::ScanDecision::Skip => continue,
+            download::ScanDecision::Stop => break,
+        }
+        if max_seen.is_none_or(|m| *id > m) {
+            max_seen = Some(*id);
+        }
+        handled.push(*id);
+        floor = Some(floor.map_or(*id, |f| f.min(*id)));
+    }
+    let point = floor.map(|f| ResumePoint {
+        last_message_id: f,
+        max_seen_id: max_seen.unwrap_or(f),
+    });
+    (handled, point)
+}
+
+#[test]
+fn bulk_scan_until_filter_does_not_poison_the_resume_ceiling() {
+    let day = 86_400;
+    let ids = [(2000, 10 * day), (1500, 5 * day), (500, 0)];
+    let (handled, checkpoint) = simulate_bulk_scan(&ids, Some(0), None);
+    assert_eq!(handled, vec![500], "only the oldest id passes --until");
+    let checkpoint = checkpoint.expect("a download writes a checkpoint");
+    assert_eq!(
+        checkpoint.max_seen_id, 500,
+        "ceiling must not absorb filtered ids"
+    );
+
+    let (handled_run2, _) = simulate_bulk_scan(&ids, None, Some(checkpoint));
+    assert_eq!(
+        handled_run2,
+        vec![2000, 1500],
+        "run 2 without --until must revisit the ids run 1 never handled"
     );
 }
 
