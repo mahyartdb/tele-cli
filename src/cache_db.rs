@@ -234,35 +234,60 @@ pub async fn store_messages(account: &str, msgs: &[CachedMessage]) -> TeleResult
     let tx = begin_write(&conn)
         .await
         .map_err(|e| TeleError::Other(format!("cache begin failed: {e}")))?;
+    let insert = tx
+        .prepare(
+            "INSERT INTO messages (id, chat_id, chat_name, sender_id, sender_name, date, text, media_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(chat_id, id) DO UPDATE SET
+                chat_name = excluded.chat_name,
+                sender_id = excluded.sender_id,
+                sender_name = excluded.sender_name,
+                date = excluded.date,
+                text = excluded.text,
+                media_kind = excluded.media_kind
+             WHERE chat_name IS NOT excluded.chat_name
+                OR sender_id IS NOT excluded.sender_id
+                OR sender_name IS NOT excluded.sender_name
+                OR date IS NOT excluded.date
+                OR text IS NOT excluded.text
+                OR media_kind IS NOT excluded.media_kind",
+        )
+        .await
+        .map_err(|e| TeleError::Other(format!("cache prepare failed: {e}")))?;
     let mut stored = 0usize;
     for m in msgs {
-        match tx
-            .execute(
-                "INSERT OR REPLACE INTO messages (id, chat_id, chat_name, sender_id, sender_name, date, text, media_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                libsql::params![
-                    m.id as i64,
-                    m.chat_id,
-                    m.chat_name.clone(),
-                    m.sender_id.unwrap_or(0),
-                    m.sender_name.clone(),
-                    m.date,
-                    m.text.clone(),
-                    m.media_kind.clone().unwrap_or_default(),
-                ],
-            )
+        match insert
+            .execute(libsql::params![
+                i64::from(m.id),
+                m.chat_id,
+                m.chat_name.as_str(),
+                m.sender_id.unwrap_or(0),
+                m.sender_name.as_str(),
+                m.date,
+                m.text.as_str(),
+                m.media_kind.as_deref().unwrap_or_default(),
+            ])
             .await
         {
-            Ok(n) => stored += n as usize,
+            // An unchanged row reports zero changes, but it was still synced.
+            Ok(_) => {
+                stored += 1;
+                // libsql never resets a stepped statement: a second step on a
+                // DONE statement is SQLITE_MISUSE, so reset before rebinding.
+                insert.reset();
+            }
             // The `tx` drop rolls back synchronously, so a failed insert
             // cannot strand the shared cached connection inside a transaction.
             Err(e) => return Err(TeleError::Other(format!("cache insert failed: {e}"))),
         }
     }
+    drop(insert);
     tx.commit()
         .await
         .map_err(|e| TeleError::Other(format!("cache commit failed: {e}")))?;
     Ok(stored)
 }
+
+pub const MAX_FTS_QUERY_BYTES: usize = 64 * 1024;
 
 pub async fn search_cache(
     account: &str,
@@ -271,6 +296,12 @@ pub async fn search_cache(
     limit: u32,
 ) -> TeleResult<Vec<CachedMessage>> {
     let chat_id = chat_id.map(normalize_chat_id);
+    if query.len() > MAX_FTS_QUERY_BYTES {
+        return Err(TeleError::Usage(format!(
+            "--query is {} bytes, over the {MAX_FTS_QUERY_BYTES}-byte cap",
+            query.len()
+        )));
+    }
     let gate = account_gate(account);
     #[cfg(test)]
     GATE_WAITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -472,6 +503,21 @@ mod tests {
         assert_eq!(normalize_chat_id(-1001234567890), 1234567890);
         assert_eq!(normalize_chat_id(-98765), 98765);
         assert_eq!(normalize_chat_id(1234567890), 1234567890);
+    }
+
+    #[tokio::test]
+    async fn oversized_fts_query_is_a_usage_error() {
+        let _dir = TestAppDir::new("query-cap");
+        let account = test_account("query-cap");
+        store_messages(&account, &[atomic_message(1, "hello")])
+            .await
+            .unwrap();
+        let at_cap = "a".repeat(MAX_FTS_QUERY_BYTES);
+        search_cache(&account, &at_cap, None, 10).await.unwrap();
+        let over = format!("{}a", at_cap);
+        let err = search_cache(&account, &over, None, 10).await.unwrap_err();
+        assert!(matches!(err, TeleError::Usage(_)), "{err}");
+        assert_eq!(err.exit_code(), crate::error::EXIT_USAGE);
     }
 
     #[test]
@@ -796,6 +842,58 @@ mod tests {
             std::env::remove_var("TELE_APP_DIR");
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[tokio::test]
+    async fn restating_an_unchanged_row_skips_the_write() {
+        let _dir = TestAppDir::new("upsert-skip");
+        let account = test_account("upsert-skip");
+        store_messages(
+            &account,
+            &[atomic_message(1, "same text"), atomic_message(2, "old two")],
+        )
+        .await
+        .unwrap();
+        let conn = open_db(&account).await.unwrap();
+        conn.execute_batch(
+            "CREATE TABLE probe (n INTEGER);
+             CREATE TRIGGER probe_au AFTER UPDATE ON messages BEGIN UPDATE probe SET n = n + 1; END;
+             CREATE TRIGGER probe_ad AFTER DELETE ON messages BEGIN UPDATE probe SET n = n + 1; END;
+             INSERT INTO probe VALUES (0);",
+        )
+        .await
+        .unwrap();
+        let stored = store_messages(
+            &account,
+            &[atomic_message(1, "same text"), atomic_message(2, "new two")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored, 2, "synced still counts every row examined");
+        let mut rows = conn.query("SELECT n FROM probe", ()).await.unwrap();
+        let writes = match rows
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<libsql::Value>(0)
+            .unwrap()
+        {
+            libsql::Value::Integer(v) => v,
+            other => panic!("probe count must be an integer, got {other:?}"),
+        };
+        assert_eq!(writes, 1, "only the changed row may be rewritten");
+        let found = search_cache(&account, "", None, 10).await.unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|m| m.id == 2 && m.text == "new two"));
+        let stale = search_cache(&account, "old two", None, 10).await.unwrap();
+        assert!(stale.is_empty(), "the FTS index must follow the update");
+        conn.execute(
+            "INSERT INTO messages_fts(messages_fts) VALUES('integrity-check')",
+            (),
+        )
+        .await
+        .expect("fts5 integrity-check failed after a mixed upsert");
     }
 
     #[tokio::test]

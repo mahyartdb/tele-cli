@@ -63,6 +63,7 @@ need a live account, and the live spot-checks are named per row.
 | `chat admin-log` window (`src/commands/chat/admin_log.rs`) | 1 | with only `--until` given, the scan walks back through newer events until it fills the limit or runs out — that is the semantics of the window (events arrive newest-first, so the window is always further back), and the repo's own test locks it | unchanged |
 | serve account-to-main event hop (`src/commands/serve.rs`) | 8 | the hop is bounded (256 slots) but the wait was unbounded: a stalled consumer parked the account task while grammers' UNBOUNDED update channel kept filling — the only unbounded-memory path in the long-running lanes | the wait is capped at 30s; a dropped event is counted and reported as a `Gap` row (`consumer_stalled`), so memory stays bounded and the loss is visible |
 | cache FTS page cache (`src/cache_db.rs`) | 3 | a chat-scoped FTS query over 100k rows took 40.4 ms raw / 48.8 ms end to end: the plan is `SCAN f VIRTUAL TABLE INDEX 0:M3` + `SEARCH m USING INTEGER PRIMARY KEY (rowid=?)` + `USE TEMP B-TREE FOR ORDER BY`, so the rowid lookups dominate (the FTS intersection itself is only 2.3 ms) | `PRAGMA cache_size = -16384` (16 MiB): 30.6 ms raw / 37.2 ms end to end, −24 %, with the plan byte-for-byte identical and the result set and `ORDER BY m.date DESC` untouched |
+| cache batch write (`src/cache_db.rs`) | 3 | every row prepared its own `INSERT OR REPLACE` statement and cloned three strings, and a re-sync of an unchanged chat paid delete-plus-insert per row, firing both FTS triggers each time. Release profile, 50-byte messages: 1k fresh 224 ms, 1k re-sync 97–125 ms, 10k fresh 638 ms, 10k re-sync 770 ms | one prepared statement per batch with borrowed binds, and an upsert whose `DO UPDATE` runs only when a stored column differs. Same data: 1k fresh 41–62 ms, 1k re-sync 4.1 ms, 10k fresh 333–543 ms, 10k re-sync 35 ms. Re-sync is 22–28x faster; fresh inserts stay 1.2–5x faster. `synced` is unchanged. The wide fresh-insert spread is disk noise on a new file (5 rounds per point; an in-process A/B of plain insert vs. upsert on fresh tables differed by under 10 %) |
 
 Live spot-checks still owed: curve 1 (pagination/search time-vs-limit on
 a live account), curve 2 (fan-out `--parallel` sweep, to confirm the
@@ -106,10 +107,10 @@ plan.
 - FTS5: the `messages_au` update trigger closed the open "no update trigger"
   question from the baseline audit. Before: a raw UPDATE bypassed the FTS
   index and left stale docs; after: the trigger deletes + reinserts the
-  index row (proven by `update_keeps_fts_index_in_sync`). The hot path is
-  untouched by construction — sync writes go through `INSERT OR REPLACE`
-  inside the existing single transaction, which never fires the UPDATE
-  trigger — so no batch-size regression risk.
+  index row (proven by `update_keeps_fts_index_in_sync`). Sync writes now
+  go through the upsert above, so a changed message fires `messages_au`
+  (kept in sync, proven by `restating_an_unchanged_row_skips_the_write`)
+  and an unchanged one fires no trigger at all.
 - Output streaming vs buffering: buffered envelopes stay. Fan-out must join
   all accounts before printing one envelope (contract), so streaming would
   break the machine shape; accepted as designed pending curve-4 numbers.
