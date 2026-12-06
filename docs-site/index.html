@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-type="software" data-radius="sharp" data-ground="sand" data-buttons="arrow" data-motion>
+<html lang="en" data-type="software" data-radius="soft" data-ground="sand" data-buttons="arrow" data-motion>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -15,7 +15,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://mahyartdb.github.io/tele-cli/">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-<meta name="theme-color" content="#dfdedb">
+<meta name="theme-color" content="#ffffff">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chivo:wght@400..700&family=Chivo+Mono:wght@400..500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/system.css">
@@ -30,10 +30,10 @@
 <link rel="stylesheet" href="assets/ui/notify/fragment.css">
 <style>
 :root {
-  --p-bg: #dfdedb; --p-surface: #d3d2ce; --p-ink: #26251e; --p-muted: #5a5850;
-  --p-accent: #2456d6; --p-accent-ink: #ffffff; --p-action: #2456d6; --p-action-ink: #ffffff;
-  --p-inv-bg: #26251e; --p-inv-surface: #313029; --p-inv-ink: #dfdedb; --p-inv-muted: #9e9d99;
-  --p-inv-accent: #dfdedb; --p-inv-accent-ink: #26251e; --p-inv-action: #dfdedb; --p-inv-action-ink: #26251e;
+  --p-bg: #ffffff; --p-surface: #f5f5f4; --p-ink: #111110; --p-muted: #6d6d68;
+  --p-accent: #2456d6; --p-accent-ink: #ffffff; --p-action: #111110; --p-action-ink: #ffffff;
+  --p-inv-bg: #111110; --p-inv-surface: #1c1c1a; --p-inv-ink: #fafafa; --p-inv-muted: #a3a39e;
+  --p-inv-accent: #fafafa; --p-inv-accent-ink: #111110; --p-inv-action: #fafafa; --p-inv-action-ink: #111110;
   --font-display: "Chivo", system-ui, sans-serif;
   --font-text: "Chivo", system-ui, sans-serif;
   --font-mono: "Chivo Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -41,7 +41,15 @@
   --display-tracking: -0.03em;
   --display-tracking-xl: -0.04em;
   --ly-scale: 0.96;
+  /* neutral ground for the fragment panels and the hero art (system.css ships warm sand) */
+  --ground-bg: #f6f6f5; --ground-surface: #ffffff; --ground-ink: #111110; --ground-muted: #6d6d68; --ground-accent: #2456d6;
+  /* compact flow: content-sized sections, tighter padding */
+  --padt: 80px; --padb: 64px;
 }
+main > section, footer.closing { height: auto !important; min-height: 0 !important; }
+section.hero { min-height: 600px; padding-top: calc(var(--nav) + 56px); padding-bottom: 48px; }
+.hero__art { min-height: 520px; }
+.app.ui { height: 580px; }
 .app.ui { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: var(--s-7); background: var(--u-bg); border: 1px solid var(--u-border); border-radius: var(--u-r); box-shadow: var(--u-shadow); }
 .app > .app__pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .app > .app__pane + .app__pane { border-left: 1px solid var(--u-line); }
@@ -70,6 +78,10 @@
 .code-block .k { color: var(--p-accent); }
 .code-block--fill { height: 100%; min-height: 420px; }
 .feature-strip { margin-top: var(--s-7); }
+.ground-surface { --p-bg: #f5f5f4; --p-surface: #ffffff; background: #f5f5f4; }
+.panel::before { content: none !important; }
+.panel { background: var(--p-surface) !important; }
+.app.ui { height: 580px; flex: none !important; min-height: 580px; }
 .hero__art > .ly-piece--main.ui-term { width: calc(100% - var(--s-8) + var(--ly-cut)); height: calc(100% - var(--s-4) + var(--ly-cut)); display: flex; flex-direction: column; }
 .hero__art > .ly-piece--main.ui-term .ui-term__screen { flex: 1 1 auto; display: flex; flex-direction: column; }
 .hero__art > .ly-piece--main.ui-term .ui-term__track { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: flex-start; padding: 20px 0 0; }
@@ -233,7 +245,7 @@
     </div>
   </section>
 
-  <section class="section ground-surface g2" id="features" aria-labelledby="features-h">
+  <section class="section ground-surface" id="features" aria-labelledby="features-h">
     <div class="wrap">
       <div class="group">
         <div class="section-head">
@@ -381,7 +393,7 @@
   </section>
 </main>
 
-<footer class="footer closing footer--statement" id="contact" aria-labelledby="close-h">
+<footer class="footer closing footer--statement ground-inverse" id="contact" aria-labelledby="close-h">
   <div class="wrap">
     <div class="closing__cta close--type">
       <div class="section-head">

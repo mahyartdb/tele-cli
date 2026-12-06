@@ -143,20 +143,20 @@ const EXTRA = [
 
 const NAV = `<header class="nav nav--centre"><div class="wrap nav__bar"><a class="skip-link" href="#top">Skip to content</a><a class="nav__logo" href="../"><span class="mark" data-mark="stack" aria-hidden="true"></span>tele</a><nav class="nav__links" aria-label="Main"><div class="nav__item"><a class="nav__link" href="../#product">Product</a></div><div class="nav__item"><a class="nav__link" href="../#features">Features</a></div><div class="nav__item"><a class="nav__link" href="../#agents">Agents</a></div><div class="nav__item"><a class="nav__link" href="README.html" aria-current="page">Docs</a></div></nav><div class="nav__actions"><a class="btn btn--primary" href="../#install">Install tele</a></div><button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div></header>`;
 
-const FOOT = `<footer class="footer closing footer--statement doc-foot" id="contact"><div class="wrap"><div class="closing__cta close--type"><div class="section-head"><h2>Tele drives real Telegram accounts from your terminal</h2><p>MIT licensed. No bot tokens.</p></div><a class="btn btn--primary btn--xl btn--wide" href="../#install">Install tele<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a></div><div class="closing__links"><div class="grid"><div class="span-4 stack-4"><a class="nav__logo" href="../"><span class="mark" data-mark="stack" aria-hidden="true"></span>tele</a><p class="footer__lede">Telegram from the terminal.</p></div><div class="span-2 footer__col"><h3>Docs</h3><ul><li><a href="getting-started.html">Getting started</a></li><li><a href="examples.html">Examples</a></li><li><a href="cli-contract.html">CLI contract</a></li><li><a href="README.html">All docs</a></li></ul></div><div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/mahyartdb/tele-cli">GitHub</a></li><li><a href="https://github.com/mahyartdb/tele-cli/releases">Releases</a></li><li><a href="security.html">Security</a></li><li><a href="../CONTRIBUTING.html">Contributing</a></li></ul></div></div><div class="footer__legal"><span>&copy; 2026 tele &nbsp; <a href="https://github.com/mahyartdb/tele-cli/blob/main/LICENSE">MIT License</a></span></div></div></div></footer>`;
+const FOOT = `<footer class="footer closing footer--statement ground-inverse doc-foot" id="contact"><div class="wrap"><div class="closing__cta close--type"><div class="section-head"><h2>Tele drives real Telegram accounts from your terminal</h2><p>MIT licensed. No bot tokens.</p></div><a class="btn btn--primary btn--xl btn--wide" href="../#install">Install tele<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a></div><div class="closing__links"><div class="grid"><div class="span-4 stack-4"><a class="nav__logo" href="../"><span class="mark" data-mark="stack" aria-hidden="true"></span>tele</a><p class="footer__lede">Telegram from the terminal.</p></div><div class="span-2 footer__col"><h3>Docs</h3><ul><li><a href="getting-started.html">Getting started</a></li><li><a href="examples.html">Examples</a></li><li><a href="cli-contract.html">CLI contract</a></li><li><a href="README.html">All docs</a></li></ul></div><div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/mahyartdb/tele-cli">GitHub</a></li><li><a href="https://github.com/mahyartdb/tele-cli/releases">Releases</a></li><li><a href="security.html">Security</a></li><li><a href="../CONTRIBUTING.html">Contributing</a></li></ul></div></div><div class="footer__legal"><span>&copy; 2026 tele &nbsp; <a href="https://github.com/mahyartdb/tele-cli/blob/main/LICENSE">MIT License</a></span></div></div></div></footer>`;
 
 function page(rel, title, bodyHtml, docLinks) {
   const up = "../".repeat(rel.split("/").length);
   const links = docLinks.map(([r, t]) => `<li><a href="${r}.html">${t}</a></li>`).join("");
   return `<!doctype html>
-<html lang="en" data-type="software" data-radius="sharp" data-buttons="arrow" data-motion>
+<html lang="en" data-type="software" data-radius="soft" data-buttons="arrow" data-motion>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${title} · tele</title>
 <meta name="description" content="${title} — tele, the Telegram CLI for people who script.">
 <link rel="icon" href="${up}assets/favicon.svg" type="image/svg+xml">
-<meta name="theme-color" content="#dfdedb">
+<meta name="theme-color" content="#ffffff">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chivo:wght@400..700&family=Chivo+Mono:wght@400..500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="${up}assets/system.css">
@@ -164,21 +164,21 @@ function page(rel, title, bodyHtml, docLinks) {
 <link rel="stylesheet" href="${up}assets/icons/icon.css">
 <style>
 :root {
-  --p-bg: #dfdedb; --p-surface: #d3d2ce; --p-ink: #26251e; --p-muted: #5a5850;
-  --p-accent: #2456d6; --p-accent-ink: #ffffff; --p-action: #2456d6; --p-action-ink: #ffffff;
-  --p-inv-bg: #26251e; --p-inv-surface: #313029; --p-inv-ink: #dfdedb; --p-inv-muted: #9e9d99;
-  --p-inv-accent: #dfdedb; --p-inv-accent-ink: #26251e; --p-inv-action: #dfdedb; --p-inv-action-ink: #26251e;
+  --p-bg: #ffffff; --p-surface: #f5f5f4; --p-ink: #111110; --p-muted: #6d6d68;
+  --p-accent: #2456d6; --p-accent-ink: #ffffff; --p-action: #111110; --p-action-ink: #ffffff;
+  --p-inv-bg: #111110; --p-inv-surface: #1c1c1a; --p-inv-ink: #fafafa; --p-inv-muted: #a3a39e;
+  --p-inv-accent: #fafafa; --p-inv-accent-ink: #111110; --p-inv-action: #fafafa; --p-inv-action-ink: #111110;
   --font-display: "Chivo", system-ui, sans-serif;
   --font-text: "Chivo", system-ui, sans-serif;
   --font-mono: "Chivo Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --display-weight: 400; --display-tracking: -0.03em; --display-tracking-xl: -0.04em;
 }
-.doc-page { padding: calc(var(--nav) + var(--s-8)) 0 var(--s-9); min-height: calc(100vh - var(--nav)); }
+.doc-page { padding: calc(var(--nav) + 48px) 0 72px; min-height: calc(100vh - var(--nav)); }
 .doc-page > .wrap { max-width: 920px; }
 .doc-page h1 { font-size: 44px; letter-spacing: var(--display-tracking); margin: 0 0 var(--s-5); }
-.doc-page h2 { font-size: 30px; letter-spacing: var(--display-tracking); margin: var(--s-8) 0 var(--s-4); }
-.doc-page h3 { font-size: 21px; margin: var(--s-6) 0 var(--s-3); }
-.doc-page h4 { font-size: 17px; margin: var(--s-5) 0 var(--s-3); }
+.doc-page h2 { font-size: 30px; letter-spacing: var(--display-tracking); margin: 48px 0 12px; }
+.doc-page h3 { font-size: 21px; margin: 32px 0 8px; }
+.doc-page h4 { font-size: 17px; margin: 24px 0 8px; }
 .doc-page p, .doc-page li { font-size: 16px; line-height: 1.65; color: var(--c-text); }
 .doc-page ul, .doc-page ol { padding-left: 24px; margin: var(--s-3) 0; display: grid; gap: 6px; }
 .doc-page a { color: var(--p-accent); text-decoration: underline; text-underline-offset: 3px; }
@@ -195,7 +195,7 @@ function page(rel, title, bodyHtml, docLinks) {
 .doc-toc { margin: var(--s-6) 0 0; padding: var(--s-5) var(--s-6); background: var(--p-surface); border-radius: var(--r-md); }
 .doc-toc p { margin: 0 0 var(--s-2); font-size: 13px; font-weight: 500; }
 .doc-toc ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); font-size: 15px; }
-.doc-foot { margin-top: var(--s-9); }
+.doc-foot { margin-top: 80px; }
 </style>
 </head>
 <body>
