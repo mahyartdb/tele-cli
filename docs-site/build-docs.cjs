@@ -23,7 +23,12 @@ function inline(s) {
   out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, (_, alt, src) => `<img src="${src}" alt="${alt}">`);
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)[^)]*\)/g, (_, text, href) => {
     const cls = /^https?:|^#/.test(href) ? "" : ' class="link"';
-    const h = href.endsWith(".md") ? href.replace(/\.md$/, ".html") : href;
+    let h = href.endsWith(".md") ? href.replace(/\.md$/, ".html") : href;
+    // repo-root files that are not part of the rendered site: link to GitHub
+    if (/^\.\.\/(AGENTS|README|SECURITY)\.html$/.test(h)) {
+      const f = h.replace(/^\.\.\//, "").replace(/\.html$/, ".md");
+      h = `https://github.com/mahyartdb/tele-cli/blob/main/${f}`;
+    }
     return `<a${cls} href="${h}">${text}</a>`;
   });
   return out;
@@ -141,9 +146,9 @@ const EXTRA = [
   ["decisions/009-hardening-perf-scope", "ADR-009: Hardening and performance scope"],
 ];
 
-const NAV = `<header class="nav nav--centre"><div class="wrap nav__bar"><a class="skip-link" href="#top">Skip to content</a><a class="nav__logo" href="../"><span class="mark" data-mark="stack" aria-hidden="true"></span>tele</a><nav class="nav__links" aria-label="Main"><div class="nav__item"><a class="nav__link" href="../#product">Product</a></div><div class="nav__item"><a class="nav__link" href="../#features">Features</a></div><div class="nav__item"><a class="nav__link" href="../#agents">Agents</a></div><div class="nav__item"><a class="nav__link" href="README.html" aria-current="page">Docs</a></div></nav><div class="nav__actions"><a class="btn btn--primary" href="../#install">Install tele</a></div><button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div></header>`;
+const NAV = `<header class="nav nav--centre"><div class="wrap nav__bar"><a class="skip-link" href="#top">Skip to content</a><a class="nav__logo" href="../"><span class="mark" data-mark="stack" aria-hidden="true"></span>tele</a><nav class="nav__links" aria-label="Main"><div class="nav__item"><a class="nav__link" href="../#product">Product</a></div><div class="nav__item"><a class="nav__link" href="../#features">Features</a></div><div class="nav__item"><a class="nav__link" href="../#agents">Agents</a></div><div class="nav__item"><a class="nav__link" href="index.html" aria-current="page">Docs</a></div></nav><div class="nav__actions"><button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch color theme"><svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></svg><svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8"/></svg></button><a class="btn btn--primary" href="../#install">Install tele</a></div><button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div></header>`;
 
-const FOOT = `<footer class="footer closing footer--statement ground-inverse doc-foot" id="contact"><div class="wrap"><div class="closing__cta close--type"><div class="section-head"><h2>Tele drives real Telegram accounts from your terminal</h2><p>MIT licensed. No bot tokens.</p></div><a class="btn btn--primary btn--xl btn--wide" href="../#install">Install tele<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a></div><div class="closing__links"><div class="grid"><div class="span-4 stack-4"><a class="nav__logo" href="../"><span class="mark" data-mark="stack" aria-hidden="true"></span>tele</a><p class="footer__lede">Telegram from the terminal.</p></div><div class="span-2 footer__col"><h3>Docs</h3><ul><li><a href="getting-started.html">Getting started</a></li><li><a href="examples.html">Examples</a></li><li><a href="cli-contract.html">CLI contract</a></li><li><a href="README.html">All docs</a></li></ul></div><div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/mahyartdb/tele-cli">GitHub</a></li><li><a href="https://github.com/mahyartdb/tele-cli/releases">Releases</a></li><li><a href="security.html">Security</a></li><li><a href="../CONTRIBUTING.html">Contributing</a></li></ul></div></div><div class="footer__legal"><span>&copy; 2026 tele &nbsp; <a href="https://github.com/mahyartdb/tele-cli/blob/main/LICENSE">MIT License</a></span></div></div></div></footer>`;
+const FOOT = `<footer class="footer closing footer--statement ground-inverse doc-foot" id="contact"><div class="wrap"><div class="closing__cta close--type"><div class="section-head"><h2>Tele drives real Telegram accounts from your terminal</h2><p>MIT licensed. No bot tokens.</p></div><a class="btn btn--primary btn--xl btn--wide" href="../#install">Install tele<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a></div><div class="closing__links"><div class="grid"><div class="span-4 stack-4"><a class="nav__logo" href="../"><span class="mark" data-mark="stack" aria-hidden="true"></span>tele</a><p class="footer__lede">Telegram from the terminal.</p></div><div class="span-2 footer__col"><h3>Docs</h3><ul><li><a href="getting-started.html">Getting started</a></li><li><a href="examples.html">Examples</a></li><li><a href="cli-contract.html">CLI contract</a></li><li><a href="index.html">All docs</a></li></ul></div><div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/mahyartdb/tele-cli">GitHub</a></li><li><a href="https://github.com/mahyartdb/tele-cli/releases">Releases</a></li><li><a href="security.html">Security</a></li><li><a href="../CONTRIBUTING.html">Contributing</a></li></ul></div></div><div class="footer__legal"><span>&copy; 2026 tele &nbsp; <a href="https://github.com/mahyartdb/tele-cli/blob/main/LICENSE">MIT License</a></span></div></div></div></footer>`;
 
 function page(rel, title, bodyHtml, docLinks) {
   const up = "../".repeat(rel.split("/").length);
@@ -156,7 +161,7 @@ function page(rel, title, bodyHtml, docLinks) {
 <title>${title} · tele</title>
 <meta name="description" content="${title} — tele, the Telegram CLI for people who script.">
 <link rel="icon" href="${up}assets/favicon.svg" type="image/svg+xml">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#0e0e0d">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chivo:wght@400..700&family=Chivo+Mono:wght@400..500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="${up}assets/system.css">
@@ -164,14 +169,20 @@ function page(rel, title, bodyHtml, docLinks) {
 <link rel="stylesheet" href="${up}assets/icons/icon.css">
 <style>
 :root {
-  --p-bg: #ffffff; --p-surface: #f5f5f4; --p-ink: #111110; --p-muted: #6d6d68;
-  --p-accent: #2456d6; --p-accent-ink: #ffffff; --p-action: #111110; --p-action-ink: #ffffff;
-  --p-inv-bg: #111110; --p-inv-surface: #1c1c1a; --p-inv-ink: #fafafa; --p-inv-muted: #a3a39e;
-  --p-inv-accent: #fafafa; --p-inv-accent-ink: #111110; --p-inv-action: #fafafa; --p-inv-action-ink: #111110;
+  --p-bg: #0e0e0d; --p-surface: #1b1b19; --p-ink: #f2f2ef; --p-muted: #9d9d97;
+  --p-accent: #7d9bff; --p-accent-ink: #0b1230; --p-action: #f2f2ef; --p-action-ink: #111110;
+  --p-inv-bg: #060606; --p-inv-surface: #121211; --p-inv-ink: #f2f2ef; --p-inv-muted: #8a8a85;
+  --p-inv-accent: #f2f2ef; --p-inv-accent-ink: #111110; --p-inv-action: #f2f2ef; --p-inv-action-ink: #111110;
   --font-display: "Chivo", system-ui, sans-serif;
   --font-text: "Chivo", system-ui, sans-serif;
   --font-mono: "Chivo Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --display-weight: 400; --display-tracking: -0.03em; --display-tracking-xl: -0.04em;
+}
+html[data-theme="light"] {
+  --p-bg: #ffffff; --p-surface: #f5f5f4; --p-ink: #111110; --p-muted: #6d6d68;
+  --p-accent: #2456d6; --p-accent-ink: #ffffff; --p-action: #111110; --p-action-ink: #ffffff;
+  --p-inv-bg: #111110; --p-inv-surface: #1c1c1a; --p-inv-ink: #fafafa; --p-inv-muted: #a3a39e;
+  --p-inv-accent: #fafafa; --p-inv-accent-ink: #111110; --p-inv-action: #fafafa; --p-inv-action-ink: #111110;
 }
 .doc-page { padding: calc(var(--nav) + 48px) 0 72px; min-height: calc(100vh - var(--nav)); }
 .doc-page > .wrap { max-width: 920px; }
@@ -196,7 +207,20 @@ function page(rel, title, bodyHtml, docLinks) {
 .doc-toc p { margin: 0 0 var(--s-2); font-size: 13px; font-weight: 500; }
 .doc-toc ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); font-size: 15px; }
 .doc-foot { margin-top: 80px; }
+.theme-toggle { display: inline-grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); cursor: pointer; padding: 0; }
+.theme-toggle:hover { background: color-mix(in oklab, var(--ink) 8%, transparent); }
+.theme-toggle svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.theme-toggle .ico-sun { display: none; }
+html[data-theme="light"] .theme-toggle .ico-sun { display: block; }
+html[data-theme="light"] .theme-toggle .ico-moon { display: none; }
 </style>
+<script>
+(function () {
+  var t = "dark";
+  try { t = localStorage.getItem("tele-theme") || "dark"; } catch (e) {}
+  document.documentElement.setAttribute("data-theme", t);
+})();
+</script>
 </head>
 <body>
 ${NAV.replace(/\.\.\//g, up === "../" ? "../" : "").replace(/href="assets\//g, `href="${up}assets/`)}
@@ -209,6 +233,15 @@ ${NAV.replace(/\.\.\//g, up === "../" ? "../" : "").replace(/href="assets\//g, `
 </main>
 ${FOOT}
 <script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script>
+document.querySelectorAll("[data-theme-toggle]").forEach(function (b) {
+  b.addEventListener("click", function () {
+    var t = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+    try { localStorage.setItem("tele-theme", t); } catch (e) {}
+  });
+});
+</script>
 </body>
 </html>
 `;
@@ -217,7 +250,7 @@ ${FOOT}
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
 
-const docLinks = [...PAGES.map(([r, t]) => [r === "README" ? "index" : r, t]), ...EXTRA.map(([r, t]) => [r, t])];
+const docLinks = [...PAGES.map(([r, t]) => [r === "README" ? "index" : r, t]), ...EXTRA.map(([r, t]) => [r === "../CONTRIBUTING" ? "../CONTRIBUTING" : r, t])];
 
 let count = 0;
 for (const [rel, title] of [...PAGES, ...EXTRA]) {
