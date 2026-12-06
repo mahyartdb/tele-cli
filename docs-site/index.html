@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en" data-type="software" data-radius="sharp" data-ground="sand" data-buttons="arrow" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>tele: Telegram from the terminal, for people who script</title>
+<meta name="description" content="tele drives real Telegram user accounts from the command line: 20 command groups, JSON on every command, an MCP server for agents, and no bot tokens.">
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<meta property="og:type" content="website">
+<meta property="og:title" content="tele: Telegram from the terminal">
+<meta property="og:description" content="20 command groups, JSON on every command, an MCP server for agents. No bot tokens.">
+<meta property="og:image" content="https://mahyartdb.github.io/tele-cli/assets/share.png">
+<meta property="og:url" content="https://mahyartdb.github.io/tele-cli/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://mahyartdb.github.io/tele-cli/">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#dfdedb">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chivo:wght@400..700&family=Chivo+Mono:wght@400..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<link rel="stylesheet" href="assets/ui/base.css">
+<link rel="stylesheet" href="assets/ui/window/fragment.css">
+<link rel="stylesheet" href="assets/ui/chat/fragment.css">
+<link rel="stylesheet" href="assets/ui/terminal-run/fragment.css">
+<link rel="stylesheet" href="assets/ui/notify/fragment.css">
+<style>
+:root {
+  --p-bg: #dfdedb; --p-surface: #d3d2ce; --p-ink: #26251e; --p-muted: #5a5850;
+  --p-accent: #2456d6; --p-accent-ink: #ffffff; --p-action: #2456d6; --p-action-ink: #ffffff;
+  --p-inv-bg: #26251e; --p-inv-surface: #313029; --p-inv-ink: #dfdedb; --p-inv-muted: #9e9d99;
+  --p-inv-accent: #dfdedb; --p-inv-accent-ink: #26251e; --p-inv-action: #dfdedb; --p-inv-action-ink: #26251e;
+  --font-display: "Chivo", system-ui, sans-serif;
+  --font-text: "Chivo", system-ui, sans-serif;
+  --font-mono: "Chivo Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 400;
+  --display-tracking: -0.03em;
+  --display-tracking-xl: -0.04em;
+  --ly-scale: 0.96;
+}
+.app.ui { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: var(--s-7); background: var(--u-bg); border: 1px solid var(--u-border); border-radius: var(--u-r); box-shadow: var(--u-shadow); }
+.app > .app__pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.app > .app__pane + .app__pane { border-left: 1px solid var(--u-line); }
+.app > .app__pane > .ui-panel { width: 100%; border: 0; border-radius: 0; box-shadow: none; }
+.app > .app__pane::after { content: ""; position: absolute; inset: auto 0 0 0; height: 64px; background: linear-gradient(transparent, var(--u-bg)); pointer-events: none; }
+@media (min-width: 1024px) and (max-width: 1279px) { .app.ui { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); } }
+@media (max-width: 1023px) {
+  .app.ui { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .app > .app__pane--list { max-height: 252px; }
+  .app > .app__pane--list::after { display: none; }
+  .app .ui-win__side { display: none; }
+  .app .ui-win__body { grid-template-columns: minmax(0, 1fr); }
+  .app > .app__pane + .app__pane { border-left: 0; border-top: 1px solid var(--u-line); }
+}
+@media (max-width: 639px) {
+  .app.ui { grid-template-rows: minmax(0, 1fr); }
+  .app > .app__pane--list { display: none; }
+  .app > .app__pane + .app__pane { border-top: 0; }
+}
+#features .panel { --p-h: 300px; }
+@media (max-width: 639px) { #features .panel { --p-h: 180px; } #features .stage { --fade-h: 40px; } }
+#agents .panel { --p-h: 300px; }
+@media (max-width: 639px) { #agents .panel { --p-h: 200px; } }
+.code-block { font: 400 14px/1.7 var(--font-mono); background: var(--u-bg); border: 1px solid var(--u-border); border-radius: var(--r-md); padding: var(--s-5) var(--s-6); overflow-x: auto; color: var(--c-text); white-space: pre; margin: 0; }
+.code-block .c { color: var(--muted); }
+.code-block .k { color: var(--p-accent); }
+.code-block--fill { height: 100%; min-height: 420px; }
+.feature-strip { margin-top: var(--s-7); }
+.hero__art > .ly-piece--main.ui-term { width: calc(100% - var(--s-8) + var(--ly-cut)); height: calc(100% - var(--s-4) + var(--ly-cut)); display: flex; flex-direction: column; }
+.hero__art > .ly-piece--main.ui-term .ui-term__screen { flex: 1 1 auto; display: flex; flex-direction: column; }
+.hero__art > .ly-piece--main.ui-term .ui-term__track { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: flex-start; padding: 20px 0 0; }
+.hero__art > .ly-piece--main.ui-term .ui-term__ln { font-size: 15px; height: 32px; }
+.hero__art > .ly-piece--main.ui-term .ui-term__ln.ui-term__gap { height: 18px; }
+.hero__art > .ly-piece--note { top: auto; bottom: var(--s-6); left: auto; right: var(--s-5); width: 340px; }
+@media (max-width: 1023px) { .hero__art > .ly-piece--note { width: 290px; right: var(--s-4); } }
+@media (max-width: 639px) { .hero__art > .ly-piece--main.ui-term { width: calc(100% - var(--s-4) + var(--ly-cut)); height: calc(100% - var(--s-2)); } .hero__art > .ly-piece--main.ui-term .ui-term__ln { font-size: 12px; height: 22px; } }
+</style>
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/marquee-row/moment.js">
+</head>
+<body>
+<!-- type: software
+     deal: hero collage, nav nav-centre, close close-type, footer footer-statement, rhythm surface-pairs, buttons arrow, mark stack
+     moments: marquee-row in #commands (the 20 command-group names passing once)
+     The page is a stack of screens: hero alone, then one section per screen. -->
+
+<header class="nav nav--centre">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top"><span class="mark" data-mark="stack" aria-hidden="true"></span>tele</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item"><a class="nav__link" href="#product">Product</a></div>
+      <div class="nav__item"><a class="nav__link" href="#features">Features</a></div>
+      <div class="nav__item"><a class="nav__link" href="#agents">Agents</a></div>
+      <div class="nav__item"><a class="nav__link" href="docs/">Docs</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" href="#install">Install tele</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--collage" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text grid hero__grid">
+      <div class="hero__text span-5">
+        <h1 id="hero-h">Telegram from the terminal</h1>
+        <p class="hero__lead">tele drives your real Telegram account from the command line. Every command prints JSON, every destructive one previews first, and an MCP server puts it all inside your coding agent. No bot tokens.</p>
+        <div class="btn-row"><a class="btn btn--primary" href="#install">Install tele<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a><a class="btn btn--secondary" href="docs/">Read the docs</a></div>
+        <p class="hero__proof">v0.16.0 &middot; MIT &middot; Rust &middot; Windows, macOS, Linux, Termux</p>
+        <dl class="hero-facts">
+          <div><dt>Command groups</dt><dd>20</dd></div>
+          <div><dt>MCP tools</dt><dd>93</dd></div>
+          <div><dt>Offline tests</dt><dd>2,322</dd></div>
+        </dl>
+      </div>
+      <div class="hero__art span-6 start-7" role="img" aria-label="A terminal running tele msg send with --dry-run, then the real send, each answering with a JSON envelope">
+        <div class="ly-piece ly-piece--main ui ui-panel ui-term" aria-hidden="true" data-ui="terminal-run" data-ui-still>
+          <div class="ui-term__head">
+            <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="ui-term__title">tele</span>
+            <span class="ui-meta">zsh</span>
+            <span class="ui-spacer"></span>
+            <span class="ui-chip ui-chip--plain ui-term__branch"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="3.5" r="1.5"/><circle cx="5" cy="12.5" r="1.5"/><circle cx="11" cy="5.5" r="1.5"/><path d="M5 5v6M11 7c0 2.6-6 1.8-6 4"/></svg>work</span>
+          </div>
+          <div class="ui-term__screen" data-term-screen>
+            <div class="ui-term__track" data-term-track>
+              <div class="ui-term__ln ui-term__cmd"><span class="ui-term__cwd">~/deploy</span><span class="ui-term__sig">$</span><span class="ui-term__typed" data-term-cmd>tele msg send --chat @team --text "v0.16.0 is out" --json --dry-run</span></div>
+              <div class="ui-term__ln ui-term__log" data-term-out data-term-step><span class="ui-term__path">{</span></div>
+              <div class="ui-term__ln ui-term__log" data-term-out data-term-step><span class="ui-term__path">  "ok": true, "command": "msg send",</span></div>
+              <div class="ui-term__ln ui-term__log" data-term-out data-term-step><span class="ui-term__path">  "dry_run": true,</span></div>
+              <div class="ui-term__ln ui-term__log" data-term-out data-term-step><span class="ui-term__path">  "results": [ { "account": "work",</span></div>
+              <div class="ui-term__ln ui-term__log" data-term-out data-term-step><span class="ui-term__path">    "ok": true,</span></div>
+              <div class="ui-term__ln ui-term__log" data-term-out data-term-step><span class="ui-term__path">    "data": { "would": "send to @team" } } ]</span></div>
+              <div class="ui-term__ln ui-term__log" data-term-out data-term-step><span class="ui-term__path">}</span></div>
+              <div class="ui-term__ln ui-term__gap" data-term-out aria-hidden="true"></div>
+              <div class="ui-term__ln ui-term__cmd"><span class="ui-term__cwd">~/deploy</span><span class="ui-term__sig">$</span><span class="ui-term__typed" data-term-cmd2>tele msg send --chat @team --text "v0.16.0 is out" --json</span></div>
+              <div class="ui-term__ln ui-term__log" data-term-out data-term-step><span class="ui-term__path">{ "ok": true, "dry_run": false,</span></div>
+              <div class="ui-term__ln ui-term__log" data-term-out data-term-step><span class="ui-term__path">  "results": [ { "account": "work", "ok": true,</span></div>
+              <div class="ui-term__ln ui-term__log" data-term-out data-term-step><span class="ui-term__path">                 "data": { "id": <span>812</span> } } ] }</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="ly-piece ly-piece--note ui ui-notify" aria-hidden="true" data-ui="notify" data-ui-loop>
+          <ul class="ui-notify__list" data-notify-list>
+            <li class="ui-note"><span class="ui-agent ui-note__av" aria-hidden="true"></span><span class="ui-note__text"><span class="ui-note__title">tele listen<time>now</time></span><span class="ui-note__body">NewMessage in @team from @alice</span></span></li>
+            <li class="ui-note"><span class="ui-avatar ui-note__av" data-tone="5">AR</span><span class="ui-note__text"><span class="ui-note__title">@alice<time>4m</time></span><span class="ui-note__body">did the release notes go out?</span></span></li>
+            <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Reply sent<time>4m</time></span><span class="ui-note__body">msg send --chat @team --reply 812</span></span></li>
+          </ul>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section" id="product" aria-labelledby="product-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <h2 id="product-h" class="span-5">Every chat, one command away</h2>
+        <p class="span-6 start-7">Chats load into the list on the left. The open thread is on the right. <code>tele dialog list</code> gives you the first, <code>tele msg get</code> the second, each as a table or as JSON. <a class="link" href="docs/cli-contract.html#invocation">See the envelope shape</a>.</p>
+      </div>
+      <div class="ui app fill" role="img" aria-label="tele's dialog list beside an open thread: four chats on the left, the selected thread's messages on the right">
+        <div class="app__pane app__pane--list">
+          <div class="ui ui-panel ui-win" data-ui="window" data-open="Unread" data-work="Typing" data-done="Read">
+            <div class="ui-win__bar">
+              <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-win__crumb"><b>tele dialog list</b></span>
+              <span class="ui-spacer"></span>
+              <span class="ui-win__search" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span class="ui-win__ph">Search</span><span class="ui-kbd">/</span></span>
+            </div>
+            <div class="ui-win__body">
+              <nav class="ui-win__side" aria-hidden="true">
+                <span class="ui-win__nav is-on"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M2.5 9h3l1 1.5h3l1-1.5h3"/><path d="M2.5 9 4 3.5h8L13.5 9v3.5h-11z"/></svg>All<em>48</em></span>
+                <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="8" cy="6" r="2.5"/><path d="M3.5 13.5c.6-2.3 2.4-3.5 4.5-3.5s3.9 1.2 4.5 3.5"/></svg>Personal<em>6</em></span>
+                <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>Work<em>3</em></span>
+                <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg>Channels</span>
+                <span class="ui-win__label">Folders</span>
+                <span class="ui-win__nav"><span class="ui-win__hash">#</span>Deploys</span>
+                <span class="ui-win__nav"><span class="ui-win__hash">#</span>Family</span>
+              </nav>
+              <div class="ui-win__main">
+                <div class="ui-win__cols" aria-hidden="true"><span>Chat</span><span>Last message</span><span>State</span><span>Age</span></div>
+                <ul class="ui-win__rows">
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="1">T</span><span class="ui-win__who">Team</span><span class="ui-win__sub">did the release notes go out?</span><span class="ui-win__st" data-st>Unread</span><span class="ui-win__age">2m</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="3">D</span><span class="ui-win__who">Deploys</span><span class="ui-win__sub">v0.16.0 tagged</span><span class="ui-win__st" data-st>Unread</span><span class="ui-win__age">6m</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="4">A</span><span class="ui-win__who">Alice</span><span class="ui-win__sub">the diff looks right to me</span><span class="ui-win__st" data-st>Unread</span><span class="ui-win__age">11m</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="2">S</span><span class="ui-win__who">Saved Messages</span><span class="ui-win__sub">todo: write the blog post</span><span class="ui-win__st is-you" data-st>Typing</span><span class="ui-win__age">18m</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="5">R</span><span class="ui-win__who">Releases</span><span class="ui-win__sub">changelog for 0.16.0</span><span class="ui-win__st is-done" data-st>Read</span><span class="ui-win__age">24m</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="3">B</span><span class="ui-win__who">Bot QA</span><span class="ui-win__sub">button 1 pressed</span><span class="ui-win__st is-done" data-st>Read</span><span class="ui-win__age">31m</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="1">M</span><span class="ui-win__who">Mum</span><span class="ui-win__sub">call when you can</span><span class="ui-win__st is-done" data-st>Read</span><span class="ui-win__age">2h</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="2">O</span><span class="ui-win__who">Ops</span><span class="ui-win__sub">disk at 81% on db-2</span><span class="ui-win__st is-done" data-st>Read</span><span class="ui-win__age">3h</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="4">L</span><span class="ui-win__who">Library</span><span class="ui-win__sub">your hold is ready</span><span class="ui-win__st is-done" data-st>Read</span><span class="ui-win__age">1d</span></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="app__pane app__pane--open" data-ui-loop>
+          <div class="ui ui-panel ui-chat" data-ui="chat">
+            <div class="ui-head">
+              <span class="ui-agent" aria-hidden="true"></span>
+              <div class="ui-title">Team</div>
+              <span class="ui-chat__online">4 members</span>
+              <span class="ui-spacer"></span>
+            </div>
+            <div class="ui-chat__body">
+              <div class="ui-chat__day">Today, 9:41</div>
+              <div class="ui-msg ui-msg--me" data-chat-q>
+                <span class="ui-msg__text">did the release notes go out?</span>
+              </div>
+              <div class="ui-msg ui-msg--bot" data-chat-a>
+                <span class="ui-agent ui-msg__av" aria-hidden="true"></span>
+                <span class="ui-msg__col">
+                  <span class="ui-chat__typing" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <span class="ui-chat__answer">Not yet. <b>v0.16.0 is tagged</b>, I'll send the notes now.</span>
+                </span>
+              </div>
+              <div class="ui-msg ui-msg--me">
+                <span class="ui-msg__text">thanks, ping me when it's in @team</span>
+              </div>
+            </div>
+            <div class="ui-chat__input"><span class="ui-chat__ph">tele msg send --chat @team --text "..."</span><span class="ui-chat__send" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 13V3.5M3.8 7.5 8 3.3l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ground-surface g2" id="features" aria-labelledby="features-h">
+    <div class="wrap">
+      <div class="group">
+        <div class="section-head">
+          <h2 id="features-h">Built to be scripted</h2>
+        </div>
+        <div class="grid">
+          <article class="card card--row card--open span-6 m-nolift">
+            <h3>Prints JSON on every command</h3>
+            <p>One envelope, the same keys whether you sent a message or listed 10,000 dialogs. Exit codes tell your script what happened: <code>0</code> worked, <code>2</code> some accounts failed, <code>4</code> you need to log in again.</p>
+            <div class="panel"><pre class="code-block" aria-hidden="true"><span class="c">$</span> tele msg send --chat me --text "hello" --json
+{
+  <span class="k">"ok"</span>: true,
+  <span class="k">"command"</span>: "msg send",
+  <span class="k">"results"</span>: [
+    { <span class="k">"account"</span>: "work", <span class="k">"ok"</span>: true,
+      <span class="k">"data"</span>: { <span class="k">"id"</span>: 812 }, <span class="k">"error"</span>: null }
+  ]
+}</pre></div>
+          </article>
+          <article class="card card--row card--open span-6 m-nolift">
+            <h3>Previews before it acts</h3>
+            <p><code>--dry-run</code> validates every flag offline and prints the exact action it would take. No network call, no message sent. Add it to any command, including the destructive ones.</p>
+            <div class="panel"><pre class="code-block" aria-hidden="true"><span class="c">$</span> tele msg delete --chat @team --ids 812 --dry-run
+{
+  <span class="k">"ok"</span>: true, <span class="k">"dry_run"</span>: true,
+  <span class="k">"results"</span>: [{ <span class="k">"account"</span>: "work", <span class="k">"ok"</span>: true,
+    <span class="k">"data"</span>: { <span class="k">"would"</span>: "delete 1 message in @team",
+                 <span class="k">"ids"</span>: [<span>812</span>], <span class="k">"scope"</span>: "mine" } }]
+}</pre></div>
+          </article>
+        </div>
+      </div>
+      <div class="grid">
+        <article class="card card--row card--open span-6 m-nolift">
+          <h3>Runs many accounts at once</h3>
+          <p>Named sessions with tags. Point a command at one account, a tag, or all of them, and fan out in parallel with a per-account rate limiter and FloodWait handling.</p>
+          <div class="panel"><pre class="code-block" aria-hidden="true"><span class="c">$</span> tele msg send --tag bulk --chat @channel --text "out now" --parallel 8
+{ <span class="k">"ok"</span>: true, <span class="k">"command"</span>: "msg send",
+  <span class="k">"results"</span>: [
+    { <span class="k">"account"</span>: "work",    <span class="k">"ok"</span>: true,  <span class="k">"data"</span>: { <span class="k">"id"</span>: 813 } },
+    { <span class="k">"account"</span>: "personal", <span class="k">"ok"</span>: true,  <span class="k">"data"</span>: { <span class="k">"id"</span>: 220 } },
+    { <span class="k">"account"</span>: "bot-qa",   <span class="k">"ok"</span>: false,
+      <span class="k">"error"</span>: { <span class="k">"code"</span>: 420, <span class="k">"name"</span>: "FLOOD_WAIT", <span class="k">"seconds"</span>: 34 } }
+  ] }</pre></div>
+        </article>
+        <article class="card card--row card--open span-6 m-nolift">
+          <h3>Streams events as JSONL</h3>
+          <p><code>tele listen</code> prints one JSON object per line for every new message, edit, deletion, or raw update. Pipe it into <code>jq</code>, a file, or your own program. It reconnects and tells you when it missed a gap.</p>
+          <div class="panel"><pre class="code-block" aria-hidden="true"><span class="c">$</span> tele listen --events NewMessage --chat @team
+{ <span class="k">"event"</span>: "NewMessage", <span class="k">"account"</span>: "work",
+  <span class="k">"message"</span>: { <span class="k">"id"</span>: 814, <span class="k">"chat"</span>: "@team",
+    <span class="k">"from"</span>: { <span class="k">"username"</span>: "alice" },
+    <span class="k">"text"</span>: "release notes are in the channel" } }
+{ <span class="k">"event"</span>: "NewMessage", <span class="k">"account"</span>: "work", <span class="k">"message"</span>: { <span class="k">"id"</span>: 815, ... } }</pre></div>
+        </article>
+      </div>
+      <div class="feature-strip" data-moment="marquee-row" data-moment-opts='{"speed": 36}'>
+        <p class="t-label">Twenty command groups</p>
+        <ul class="mo-mq__track"><li>account</li><li>msg</li><li>chat</li><li>dialog</li><li>topic</li><li>sticker</li><li>story</li><li>contact</li><li>profile</li><li>privacy</li><li>takeout</li><li>cache</li><li>listen</li><li>serve</li><li>mcp</li><li>raw</li><li>doctor</li><li>wizard</li><li>skill</li><li>completions</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="agents" aria-labelledby="agents-h">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="agents-h">An MCP server your agent can call</h2>
+      </div>
+      <div class="grid">
+        <article class="card card--row card--open span-6 m-nolift">
+          <h3>Exposes 93 tools</h3>
+          <p>Every command group is an MCP tool with a JSON schema, so Claude, Cursor, or any MCP client can read a chat, send a message, or search history without shelling out.</p>
+          <div class="panel"><pre class="code-block" aria-hidden="true">{
+  <span class="k">"mcpServers"</span>: {
+    <span class="k">"tele"</span>: {
+      <span class="k">"command"</span>: "tele",
+      <span class="k">"args"</span>: [<span>"mcp", "--account", "work"</span>]
+    }
+  }
+}</pre></div>
+        </article>
+        <article class="card card--row card--open span-6 m-nolift">
+          <h3>Gates what an agent may do</h3>
+          <p><code>--read-only</code> hides every destructive tool. <code>--groups msg,dialog</code> keeps only the groups you name. Destructive calls still need <code>confirm:true</code>, and <code>tele raw</code> always needs an explicit ack.</p>
+          <div class="panel"><pre class="code-block" aria-hidden="true"><span class="c">$</span> tele mcp --account work --read-only --groups msg,dialog
+<span class="c"># 35 read-only tools listed; msg_delete is not among them</span>
+
+<span class="c"># a mutating call without confirm is refused:</span>
+{ <span class="k">"op"</span>: "msg delete", <span class="k">"params"</span>: { <span class="k">"chat"</span>: "@team", <span class="k">"ids"</span>: [<span>812</span>] } }
+{ <span class="k">"ok"</span>: false, <span class="k">"error"</span>: { <span class="k">"kind"</span>: "ConfirmRequired",
+  <span class="k">"message"</span>: "msg delete is destructive: pass confirm:true" } }</pre></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="install" aria-labelledby="install-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5">
+          <h2 id="install-h">Install tele</h2>
+          <p class="t-lead">One npm package carries all 13 platform binaries. Or download one from GitHub Releases, or build it yourself with Rust 1.89 or newer.</p>
+          <p>Then save your <code>api_id</code> and <code>api_hash</code> from <a class="link" href="https://my.telegram.org">my.telegram.org</a>, add an account, and send yourself a message.</p>
+          <p><a class="link" href="docs/getting-started.html">Full setup guide</a> &middot; <a class="link" href="https://github.com/mahyartdb/tele-cli/releases">Binaries on GitHub</a></p>
+        </div>
+        <div class="span-6 start-7">
+          <pre class="code-block code-block--fill"><span class="c">$</span> npm install -g @qmahyar/telecli
+<span class="c"># added 1 package, and found 13 binaries: tele-win32-x64, tele-darwin-arm64, ...</span>
+
+<span class="c">$</span> mkdir -p ~/.config/tele
+<span class="c">$</span> echo 'TELE_API_ID=1234567' &gt; ~/.config/tele/.env
+<span class="c">$</span> echo 'TELE_API_HASH=YOUR_API_HASH_HERE' &gt;&gt; ~/.config/tele/.env
+
+<span class="c">$</span> tele account add --name work
+<span class="k">"ok"</span>: true, <span class="k">"command"</span>: "account add", <span class="k">"results"</span>: [{ <span class="k">"account"</span>: "work", <span class="k">"ok"</span>: true }]
+
+<span class="c">$</span> TELE_PHONE=+15551234567 tele account login --name work --method code
+<span class="c">[<span>info</span>] login code sent; check your Telegram app</span>
+<span class="k">"ok"</span>: true, <span class="k">"command"</span>: "account login", <span class="k">"results"</span>: [{ <span class="k">"account"</span>: "work", <span class="k">"ok"</span>: true, <span class="k">"data"</span>: { <span class="k">"user"</span>: "you" } }]
+
+<span class="c">$</span> tele msg send --chat me --text "hello from tele"
+<span class="k">"ok"</span>: true, <span class="k">"command"</span>: "msg send", <span class="k">"results"</span>: [{ <span class="k">"account"</span>: "work", <span class="k">"ok"</span>: true, <span class="k">"data"</span>: { <span class="k">"id"</span>: 812 } }]</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="questions" aria-labelledby="questions-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5">
+          <h2 id="questions-h">Questions</h2>
+          <p>Still unsure? <a class="link" href="https://github.com/mahyartdb/tele-cli/discussions">Ask on GitHub</a>.</p>
+        </div>
+        <div class="faq span-6 start-7">
+          <div class="faq__item"><h3>Is this allowed by Telegram?</h3><p>tele speaks MTProto, the same protocol the official apps use, with your own <code>api_id</code>. Telegram's rules for user accounts apply: it rate-limits automation, and mass messaging can get an account limited. tele honours FloodWait and ships a per-account rate limiter, but the account is yours to use within those rules.</p></div>
+          <div class="faq__item"><h3>Where does my session live?</h3><p>In your OS app-data directory: <code>~/.config/tele</code> on Linux and macOS, <code>%APPDATA%\tele</code> on Windows. Session files are owner-only and locked while tele runs, so two processes can never open one account. Never commit or share that directory: the session file is the account.</p></div>
+          <div class="faq__item"><h3>Does it need a bot token?</h3><p>No. tele drives your user account, so it can read chats a bot was never added to and do things bots cannot, like join a group or search all your history. Bot-token login is not a product path and is listed as a non-goal.</p></div>
+          <div class="faq__item"><h3>What does <code>--dry-run</code> cost?</h3><p>Nothing. It validates flags offline and prints the action it would take, without a network call. It works on every command, including the destructive ones and <code>tele raw</code>.</p></div>
+          <div class="faq__item"><h3>Does it work on Android?</h3><p>Yes, in Termux. The <code>linux-arm64-musl</code> build is fully static, so the same binary runs on Alpine and in Termux without npm.</p></div>
+          <div class="faq__item"><h3>What is not in scope?</h3><p>Voice and video calls, secret chats, and Telegram Passport are out of scope for v1. Repeating scheduled messages and a passkey login are tracked in the capability matrix as later or never.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing footer--statement" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--type">
+      <div class="section-head">
+        <h2 id="close-h">Send your first message from the terminal</h2>
+        <p>Free and open source. MIT licensed.</p>
+      </div>
+      <a class="btn btn--primary btn--xl btn--wide" href="#install">Install tele<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-4 stack-4">
+          <a class="nav__logo" href="#top"><span class="mark" data-mark="stack" aria-hidden="true"></span>tele</a>
+          <p class="footer__lede">Telegram from the terminal.</p>
+        </div>
+        <div class="span-2 footer__col"><h3>Product</h3><ul><li><a href="#features">Features</a></li><li><a href="docs/cli-contract.html">CLI contract</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Agents</h3><ul><li><a href="#agents">MCP server</a></li><li><a href="docs/examples.html#agent-skill">Agent skill</a></li><li><a href="docs/examples.html#duplex-server-tele-serve">tele serve</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Docs</h3><ul><li><a href="docs/">All docs</a></li><li><a href="docs/getting-started.html">Getting started</a></li><li><a href="docs/examples.html">Examples</a></li><li><a href="docs/cli-contract.html">CLI contract</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/mahyartdb/tele-cli">GitHub</a></li><li><a href="https://github.com/mahyartdb/tele-cli/releases">Releases</a></li><li><a href="https://www.npmjs.com/package/@qmahyar/telecli">npm</a></li><li><a href="docs/security.html">Security</a></li></ul></div>
+      </div>
+      <div class="footer__legal">
+        <span>&copy; 2026 tele &nbsp; <a href="https://github.com/mahyartdb/tele-cli/blob/main/LICENSE">MIT License</a> &nbsp; <a href="https://github.com/mahyartdb/tele-cli/blob/main/SECURITY.md">Security policy</a></span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+</body>
+</html>

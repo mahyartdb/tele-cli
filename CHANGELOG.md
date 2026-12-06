@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- A documentation site, published by GitHub Pages at `https://mahyartdb.github.io/tele-cli/`: a landing page (install, the terminal demo, the JSON contract, MCP, FAQ) plus every document in `docs/` rendered to HTML by `docs-site/build-docs.cjs` at deploy time, so the site can never drift from the markdown source. `.github/workflows/pages.yml` builds and deploys it on push to `main` when docs change.
+- GitHub repository settings wired for the site: repo homepage points at the Pages URL, Discussions enabled, and a social preview card generated from the site design.
+
+### Fixed
+
+- `docs/architecture.md`: the MCP tool count said 90; the routed surface and the contract both say 93. The `commands/` file tree also listed `account.rs`/`msg.rs`/`chat.rs` as single files; they are directories, and `cache.rs`, `dialog` folder ops and story subcommands were missing.
+- `CONTRIBUTING.md`: the same stale `commands/` tree, and the MCP server version said rmcp 3.1 (3.10 in `Cargo.toml`).
+
 ## [0.16.0] - 2026-11-22
 
 ### Fixed

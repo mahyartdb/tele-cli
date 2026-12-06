@@ -55,10 +55,10 @@ src/
 ├── rate_limiter.rs      Per-account token-bucket RPC rate limiter
 └── commands/
     ├── mod.rs           Subcommand enum dispatch
-    ├── account.rs       add, login, logout, remove, status, list, sessions, password, export-session, import-session, ttl, delete, phone
-    ├── msg.rs           send, get, edit, delete, forward, search, react, download, read, pin, vote, typing, click
-    ├── chat.rs          join, create, leave, participants, kick, admin, admin-log, stats, invite, requests, settings, edit, link
-    ├── dialog.rs        list, drafts, draft, archive/unarchive, delete, pin
+    ├── account/         add, login, logout, remove, status, list, sessions, password, export-session, import-session, ttl, delete, phone
+    ├── msg/             send, get, edit, delete, forward, search, react, download, read, pin, vote, typing, click, scheduled, export
+    ├── chat/            join, create, leave, participants, kick, admin, admin-log, stats, invite, requests, settings, edit, link
+    ├── dialog.rs        list, drafts, draft, archive/unarchive, delete, pin, folders, folder-create, folder-delete, folder-reorder
     ├── topic.rs         list, create, close, reopen, edit, delete, pin
     ├── contact.rs       list, add, remove, block, unblock
     ├── profile.rs       get, set, photo, emoji-status
@@ -68,7 +68,7 @@ src/
     ├── raw.rs           Typed TL registry (25 methods)
     ├── completions.rs   bash, zsh, fish, powershell, man
     ├── stickers.rs      list, search, show, install, remove
-    ├── stories.rs       send, list, read, delete, pin, unpin
+    ├── stories.rs       send, list, read, delete, pin, unpin, edit, views, viewers, reactions, link
     ├── serve.rs         JSONL server over stdin/stdout
     ├── mcp.rs           MCP stdio server (tools/call)
     ├── credentials.rs   creds(), creds_api_id()
@@ -176,7 +176,7 @@ Wraps per-account results into the JSON envelope on stdout.
 
 ## MCP server (mcp.rs)
 
-The MCP server exposes 90 tools through the Model Context Protocol (all 90 routed serve ops). Each tool maps to a CLI command:
+The MCP server exposes 93 tools through the Model Context Protocol (all 93 routed serve ops). Each tool maps to a CLI command:
 
 ```
 tele mcp --account work
