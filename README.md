@@ -198,6 +198,7 @@ docs/          Documentation, ADRs, and specs
 | [Decisions](docs/decisions/) | Architecture decision records |
 | [All docs](docs/README.md) | Full documentation index |
 | [Changelog](CHANGELOG.md) | What's new in each release |
+| [Documentation site](https://mahyartdb.github.io/tele-cli/) | The above, as a website: landing page plus every doc rendered |
 
 ## License
 

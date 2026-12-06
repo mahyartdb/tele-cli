@@ -8,16 +8,16 @@ The codebase has three layers:
 
 ```
 main.rs          clap derive, global flags, subcommand dispatch
-commands/        one file per command group (msg.rs, chat.rs, etc.)
-  mod.rs         shared validators (validate_limit, require_chat_target, parse_unixtime)
-  helpers.rs     peer_id(), stats_*() shared utilities
-  credentials.rs creds(), creds_api_id() shared across commands
-  serve.rs       duplex JSONL server (owns one session, select! loop)
-  mcp.rs         MCP stdio server (rmcp 3.1, tools/list + tools/call)
+commands/        one directory per command group (msg/, chat/, account/, ...) plus single-file groups
+   mod.rs         shared validators (validate_limit, require_chat_target, parse_unixtime)
+   helpers.rs     peer_id(), stats_*() shared utilities
+   credentials.rs creds(), creds_api_id() shared across commands
+   serve.rs       duplex JSONL server (owns one session, select! loop)
+   mcp.rs         MCP stdio server (rmcp 3.10, tools/list + tools/call)
 src/             kernel (config, session, client, executor, output, serialize, entities, error)
 tests/
-  contract.rs    integration tests that spawn the binary as a subprocess
-  selection.rs   account-selection unit tests
+   contract.rs    integration tests that spawn the binary as a subprocess
+   selection.rs   account-selection unit tests
 docs/            specs, contract, security, architecture decisions
 ```
 
