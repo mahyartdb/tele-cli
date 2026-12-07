@@ -241,6 +241,23 @@ pub(crate) fn needs_raw_ban(rights_entries: &[(String, bool)]) -> bool {
         .any(|(right, _)| !BANNED_BUILDER_RIGHT_NAMES.contains(&right.as_str()))
 }
 
+pub(crate) fn reject_restriction_on_basic(
+    peer: &grammers_client::peer::Peer,
+    rights_entries: &[(String, bool)],
+) -> TeleResult<()> {
+    let is_basic =
+        matches!(peer, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(peer);
+    let unsupported = rights_entries
+        .iter()
+        .any(|(right, _)| right != "view_messages");
+    if is_basic && unsupported {
+        return Err(TeleError::Usage(
+            "restrictions other than view_messages require a channel or supergroup; basic groups support view_messages bans only".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn build_raw_banned_rights(
     ban: bool,
     rights_entries: &[(String, bool)],
@@ -520,15 +537,9 @@ pub(crate) async fn kick(args: KickArgs, flags: &GlobalFlags) -> TeleResult<i32>
                 return Ok(data);
             }
             reject_duration_on_basic(&chat, until_secs)?;
+            reject_restriction_on_basic(&chat, &plan.rights_entries)?;
             let until_date = kick_until_date(&plan);
             if needs_raw_ban(&plan.rights_entries) {
-                if matches!(&chat, grammers_client::peer::Peer::Group(_))
-                    && !entities::is_channel(&chat)
-                {
-                    return Err(TeleError::Usage(
-                        "granular restrictions (manage_topics, send_photos, send_videos, send_roundvideos, send_audios, send_voices, send_docs, send_plain, edit_rank, send_reactions) require a channel or supergroup; basic groups support view_messages bans only".to_string(),
-                    ));
-                }
                 let rights = build_raw_banned_rights(ban, &plan.rights_entries, until_date);
                 guard
                     .client

@@ -2626,6 +2626,39 @@ fn reject_duration_on_basic_group_usage() {
 }
 
 #[test]
+fn reject_restriction_on_basic_group_refuses_every_right_but_view_messages() {
+    let client = offline_client();
+    let group_peer = grammers_client::peer::Peer::Group(grammers_client::peer::Group::from_raw(
+        &client,
+        tl::enums::Chat::Empty(tl::types::ChatEmpty { id: 1 }),
+    ));
+    for right in [
+        "send_messages",
+        "send_stickers",
+        "pin_messages",
+        "manage_topics",
+    ] {
+        let err = reject_restriction_on_basic(&group_peer, &[(right.to_string(), false)])
+            .expect_err("only view_messages bans exist on basic groups");
+        assert!(matches!(err, TeleError::Usage(_)), "{right}: {err}");
+        assert!(err.message().contains("view_messages"), "{right}: {err}");
+    }
+    assert!(
+        reject_restriction_on_basic(&group_peer, &[("view_messages".to_string(), false)]).is_ok(),
+        "a plain view_messages ban is a kick on basic groups"
+    );
+    assert!(reject_restriction_on_basic(&group_peer, &[]).is_ok());
+
+    let channel_peer = grammers_client::peer::Peer::from_raw(
+        &client,
+        tl::enums::Chat::Channel(preview_channel(42, "News")),
+    );
+    assert!(
+        reject_restriction_on_basic(&channel_peer, &[("send_stickers".to_string(), false)]).is_ok()
+    );
+}
+
+#[test]
 fn admin_role_with_search_is_rejected_but_other_roles_pass() {
     let err = validate_role_search_combo(Some(ParticipantRole::Admin), Some("bob")).unwrap_err();
     assert!(matches!(err, TeleError::Usage(_)));

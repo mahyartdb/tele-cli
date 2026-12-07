@@ -2350,13 +2350,9 @@ pub(crate) async fn chat_kick_core(
         return Ok(data);
     }
     reject_duration_on_basic(&chat, until_secs)?;
+    reject_restriction_on_basic(&chat, &plan.rights_entries)?;
     let until_date = kick_until_date(&plan);
     if needs_raw_ban(&plan.rights_entries) {
-        if matches!(&chat, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(&chat) {
-            return Err(TeleError::Usage(
-                "granular restrictions (manage_topics, send_photos, send_videos, send_roundvideos, send_audios, send_voices, send_docs, send_plain, edit_rank, send_reactions) require a channel or supergroup; basic groups support view_messages bans only".to_string(),
-            ));
-        }
         let rights = build_raw_banned_rights(ban, &plan.rights_entries, until_date);
         shares
             .client
