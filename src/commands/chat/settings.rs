@@ -276,18 +276,18 @@ pub(crate) fn validate_edit(args: &EditArgs) -> TeleResult<()> {
         if title.is_empty() {
             return Err(TeleError::Usage("--title cannot be empty".to_string()));
         }
-        if title.chars().count() > CHAT_TITLE_MAX_CHARS {
+        if title.encode_utf16().count() > CHAT_TITLE_MAX_CHARS {
             return Err(TeleError::Usage(format!(
-                "--title is too long: {} chars (max {CHAT_TITLE_MAX_CHARS})",
-                title.chars().count()
+                "--title is too long: {} UTF-16 units (max {CHAT_TITLE_MAX_CHARS})",
+                title.encode_utf16().count()
             )));
         }
     }
     if let Some(about) = &args.about {
-        if about.trim().chars().count() > CHAT_ABOUT_MAX_CHARS {
+        if about.trim().encode_utf16().count() > CHAT_ABOUT_MAX_CHARS {
             return Err(TeleError::Usage(format!(
-                "--about is too long: {} chars (max {CHAT_ABOUT_MAX_CHARS})",
-                about.trim().chars().count()
+                "--about is too long: {} UTF-16 units (max {CHAT_ABOUT_MAX_CHARS})",
+                about.trim().encode_utf16().count()
             )));
         }
     }

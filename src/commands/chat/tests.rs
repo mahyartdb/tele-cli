@@ -2924,6 +2924,31 @@ fn edit_title_rejects_empty_and_over_cap() {
 }
 
 #[test]
+fn edit_title_and_about_count_utf16_units() {
+    let mut args = edit_args("@c");
+    args.title = Some("😀".repeat(CHAT_TITLE_MAX_CHARS / 2));
+    assert!(
+        validate_edit(&args).is_ok(),
+        "64 emoji are 128 UTF-16 units"
+    );
+    args.title = Some("😀".repeat(CHAT_TITLE_MAX_CHARS / 2 + 1));
+    let err = validate_edit(&args).unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(ref m) if m.contains("--title")),
+        "65 emoji are 130 UTF-16 units: {err:?}"
+    );
+    let mut args = edit_args("@c");
+    args.about = Some("😀".repeat(CHAT_ABOUT_MAX_CHARS / 2));
+    assert!(validate_edit(&args).is_ok());
+    args.about = Some("😀".repeat(CHAT_ABOUT_MAX_CHARS / 2 + 1));
+    let err = validate_edit(&args).unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(ref m) if m.contains("--about")),
+        "128 emoji are 256 UTF-16 units: {err:?}"
+    );
+}
+
+#[test]
 fn edit_about_allows_empty_clear_and_enforces_cap() {
     let mut args = edit_args("@c");
     args.about = Some(String::new());
