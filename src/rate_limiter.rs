@@ -17,8 +17,12 @@ pub struct RateLimiter {
 
 impl RateLimiter {
     pub fn new(rpc_per_minute: Option<f64>) -> Arc<Self> {
+        // A rate slower than one token per hour cannot be told apart from
+        // "no budget" by the arithmetic below, and the division would
+        // produce a Duration that overflows Instant.
+        const MIN_RATE_PER_MINUTE: f64 = 1.0 / 60.0;
         let budget = match rpc_per_minute {
-            Some(rate) if rate > 0.0 => rate,
+            Some(rate) if rate >= MIN_RATE_PER_MINUTE => rate,
             _ => f64::INFINITY,
         };
         let capacity = budget.ceil() as u64;
@@ -208,6 +212,30 @@ mod tests {
     fn bounded_bucket_whole_number() {
         let rl = RateLimiter::new(Some(30.5));
         assert_eq!(rl.capacity, 31);
+    }
+
+    #[test]
+    fn tiny_rate_is_unlimited_instead_of_overflowing_the_deadline() {
+        for rate in [1e-20, 1e-300, f64::MIN_POSITIVE] {
+            let rl = RateLimiter::new(Some(rate));
+            assert_eq!(rl.capacity, u64::MAX, "{rate} is slower than one token per hour");
+            assert!(rl.available_tokens() > 0, "{rate}");
+            let deadline = rl.token_deadline();
+            assert!(
+                deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(3600),
+                "{rate}: the wait must stay bounded by the limiter's one-hour horizon"
+            );
+            rl.maybe_refill();
+        }
+        let rl = RateLimiter::new(Some(1.0 / 60.0));
+        assert_eq!(rl.capacity, 1, "exactly one token per hour is a real budget");
+        assert_eq!(rl.capacity, 1);
+        rl.tokens.store(0, Ordering::Release);
+        let deadline = rl.token_deadline();
+        assert!(
+            deadline.saturating_duration_since(Instant::now()) <= Duration::from_secs(3601),
+            "one token per hour waits at most an hour"
+        );
     }
 
     #[tokio::test]
