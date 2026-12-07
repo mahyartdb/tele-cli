@@ -226,6 +226,20 @@ fn validate_dispatch_args(method: &str, p: &serde_json::Value) -> TeleResult<()>
                 ));
             }
         }
+        "messages.SendScheduledMessages" | "messages.GetMessagesViews"
+            if p.get("id") == Some(&serde_json::Value::Array(Vec::new())) =>
+        {
+            return Err(TeleError::Usage(
+                "--args field \"id\" must be a non-empty array of message ids".to_string(),
+            ));
+        }
+        "contacts.DeleteByPhones"
+            if p.get("phones") == Some(&serde_json::Value::Array(Vec::new())) =>
+        {
+            return Err(TeleError::Usage(
+                "--args field \"phones\" must be a non-empty array of phone numbers".to_string(),
+            ));
+        }
         _ => {}
     }
     Ok(())
@@ -1994,12 +2008,53 @@ mod tests {
         )
         .is_ok());
         assert!(validate_params("account.GetAuthorizations", &serde_json::json!({})).is_ok());
-        assert!(validate_params("account.SetAuthorizationTTL", &serde_json::json!({})).is_ok());
+        assert!(matches!(
+            validate_params("account.SetAuthorizationTTL", &serde_json::json!({})),
+            Err(TeleError::Usage(_))
+        ));
+        assert!(validate_params(
+            "account.SetAuthorizationTTL",
+            &serde_json::json!({"authorization_ttl_days": 30})
+        )
+        .is_ok());
         assert!(validate_params("messages.GetDialogUnreadMarks", &serde_json::json!({})).is_ok());
         assert!(matches!(
             validate_params("contacts.DeleteByPhones", &serde_json::json!({})),
             Err(TeleError::Usage(_))
         ));
+    }
+
+    #[test]
+    fn validate_raw_refuses_empty_lists_that_dispatch_rejects() {
+        for (method, args, field) in [
+            (
+                "messages.SendScheduledMessages",
+                serde_json::json!({"chat": "@x", "id": []}),
+                "id",
+            ),
+            (
+                "messages.GetMessagesViews",
+                serde_json::json!({"chat": "@x", "id": [], "increment": false}),
+                "id",
+            ),
+            (
+                "contacts.DeleteByPhones",
+                serde_json::json!({"phones": []}),
+                "phones",
+            ),
+        ] {
+            let call = RawCall {
+                method: method.to_string(),
+                args: args.clone(),
+                allow_raw: true,
+            };
+            let err = validate_raw(&call).expect_err("an empty list must fail offline");
+            assert!(matches!(err, TeleError::Usage(_)), "{method}: {err}");
+            assert!(
+                err.message().contains("non-empty array") && err.message().contains(field),
+                "{method}: {err}"
+            );
+        }
     }
 
     #[test]

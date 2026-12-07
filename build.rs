@@ -8,6 +8,7 @@ use grammers_tl_parser::parse_tl_file;
 use grammers_tl_parser::tl::{Category, ParameterType};
 
 const REQUIRED_INTS: &[(&str, &[&str])] = &[
+    ("account.SetAuthorizationTTL", &["authorization_ttl_days"]),
     ("contacts.Search", &["limit"]),
     ("messages.AppendTodoList", &["msg_id"]),
     ("messages.ToggleTodoCompleted", &["msg_id"]),

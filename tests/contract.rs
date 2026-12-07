@@ -1957,6 +1957,7 @@ fn raw_registry_names_are_offline_usable() {
         }
         "messages.TranscribeAudio" => "{\"chat\":\"me\",\"msg_id\":1}",
         "messages.TranslateText" => "{\"to_lang\":\"en\",\"text\":[\"hi\"]}",
+        "account.SetAuthorizationTTL" => "{\"authorization_ttl_days\":30}",
         _ => "{}",
     };
     let dir = isolated_appdir("rawreg2");
