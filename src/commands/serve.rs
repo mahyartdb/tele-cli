@@ -2369,17 +2369,18 @@ async fn account_task(
                     };
                     let peer = update_peer(update.raw());
                     let chat_id = peer.and_then(|p| p.bare_id());
-                    if let Some(key) = serve_dedupe_key(&name, chat_id, message.id(), update.raw())
-                    {
-                        if dedupe.check(key) {
-                            continue;
-                        }
+                    let key = serve_dedupe_key(&name, chat_id, message.id(), update.raw());
+                    if key.as_ref().is_some_and(|key| dedupe.contains(key)) {
+                        continue;
                     }
                     let row = match crate::serialize::message_to_json(message) {
                         Ok(mut r) => {
                             crate::serialize::enrich_message_row(&mut r, message);
                             crate::serialize::ensure_outer_peer_sender(&mut r, peer, None);
                             crate::serialize::fill_self_sender(&mut r, Some(self_id));
+                            if let Some(key) = key {
+                                dedupe.check(key);
+                            }
                             r
                         }
                         Err(e) => {

@@ -816,6 +816,19 @@ fn deletion_is_duplicate(
     }
 }
 
+/// A message update is deduped by its pts. Claim the key only after the row
+/// has been serialized: a serialization failure skips the row, and a later
+/// catch-up replay of that same update must still be able to emit it.
+fn message_already_seen(dedupe: &ListenDedupe, key: Option<(i64, i32, i32)>) -> bool {
+    key.is_some_and(|key| dedupe.contains(&key))
+}
+
+fn message_claim(dedupe: &mut ListenDedupe, key: Option<(i64, i32, i32)>) {
+    if let Some(key) = key {
+        dedupe.check(key);
+    }
+}
+
 #[cfg(test)]
 use super::serve::pts_from_state;
 
@@ -1248,10 +1261,9 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                     }
                                 }
                                 let chat_id = peer.and_then(|p| p.bare_id());
-                                if let Some(key) = dedupe_key(chat_id, m.id(), update.raw()) {
-                                    if dedupe.check(key) {
-                                        continue;
-                                    }
+                                let key = dedupe_key(chat_id, m.id(), update.raw());
+                                if message_already_seen(&dedupe, key) {
+                                    continue;
                                 }
                                 if routes_to_service(service_on, service_flavored) {
                                     if let tl::enums::Message::Service(svc) = &(**m).raw {
@@ -1275,6 +1287,7 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                             None,
                                         );
                                         crate::serialize::fill_self_sender(&mut svc_row, self_id);
+                                        message_claim(&mut dedupe, key);
                                                                                 if emit_or_stop(&writer, &stopper, &name, &mut album, service_row(
                                             &name, chat_id, svc_row, &svc.action,
                                         )).await? { return Ok(()); }
@@ -1298,6 +1311,7 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                 };
                                 crate::serialize::ensure_outer_peer_sender(&mut row, peer, None);
                                 crate::serialize::fill_self_sender(&mut row, self_id);
+                                message_claim(&mut dedupe, key);
                                 let grouped = if album_on { album_member(&row) } else { None };
                                 match (grouped, chat_id) {
                                     (Some((member_chat, gid)), _) => {
@@ -1364,10 +1378,9 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                     }
                                 }
                                 let chat_id = peer.and_then(|p| p.bare_id());
-                                if let Some(key) = dedupe_key(chat_id, m.id(), update.raw()) {
-                                    if dedupe.check(key) {
-                                        continue;
-                                    }
+                                let key = dedupe_key(chat_id, m.id(), update.raw());
+                                if message_already_seen(&dedupe, key) {
+                                    continue;
                                 }
                                 if routes_to_service(service_on, service_flavored) {
                                     if let tl::enums::Message::Service(svc) = &(**m).raw {
@@ -1391,6 +1404,7 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                             None,
                                         );
                                         crate::serialize::fill_self_sender(&mut svc_row, self_id);
+                                        message_claim(&mut dedupe, key);
                                                                                 if emit_or_stop(&writer, &stopper, &name, &mut album, service_row(
                                             &name, chat_id, svc_row, &svc.action,
                                         )).await? { return Ok(()); }
@@ -1414,6 +1428,7 @@ pub async fn run(args: &ListenArgs, flags: &GlobalFlags) -> TeleResult<i32> {
                                 };
                                 crate::serialize::ensure_outer_peer_sender(&mut row, peer, None);
                                 crate::serialize::fill_self_sender(&mut row, self_id);
+                                message_claim(&mut dedupe, key);
                                                                 if emit_or_stop(&writer, &stopper, &name, &mut album, event_row(
                                     "MessageEdited",
                                     &name,
@@ -4279,5 +4294,21 @@ mod stopper_tests {
             &channel_batch,
             Some(900)
         ));
+    }
+
+    #[test]
+    fn a_failed_serialization_does_not_claim_the_dedupe_key() {
+        let mut dedupe = super::ListenDedupe::new(super::LISTEN_DEDUPE_CAP);
+        let key = Some((7i64, 42i32, 9i32));
+        assert!(!super::message_already_seen(&dedupe, key));
+        // Simulate the row failing to serialize: no claim happens, so a
+        // catch_up replay of the same update can still be emitted.
+        assert!(!super::message_already_seen(&dedupe, key));
+        super::message_claim(&mut dedupe, key);
+        assert!(
+            super::message_already_seen(&dedupe, key),
+            "once emitted, a replay must be dropped"
+        );
+        assert!(!super::message_already_seen(&dedupe, Some((7, 43, 9))));
     }
 }
