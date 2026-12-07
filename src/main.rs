@@ -484,7 +484,10 @@ fn emit_usage_error(ctx: UsageCtx, command: &str, message: &str) -> i32 {
     output::log_line("error", message);
     bug_report_footer();
     if ctx.machine {
-        let error_json = serde_json::json!({"type": "UsageError", "message": message});
+        let error_json = serde_json::json!({
+            "type": "UsageError",
+            "message": error::scrub(message.to_string()),
+        });
         let envelope = output::Envelope::failed(ctx.dry_run, command, error_json);
         if let Ok(v) = serde_json::to_value(&envelope) {
             let _ = output::print_json(&v);

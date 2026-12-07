@@ -3255,6 +3255,34 @@ fn fields_flag_skipped_in_command_hint() {
 }
 
 #[test]
+fn usage_envelope_on_stdout_scrubs_argv_paths() {
+    let (code, out, err) = run_isolated(
+        "scrubusage",
+        &[
+            "--json",
+            "--config",
+            "./+15551234567.toml",
+            "account",
+            "list",
+        ],
+    );
+    assert_eq!(code, 1, "stderr: {err}");
+    let v = parse_json(&out);
+    assert_eq!(v["error"]["type"], serde_json::json!("UsageError"));
+    assert!(
+        !out.contains("15551234567"),
+        "the stdout envelope must not echo the raw path: {out}"
+    );
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED]"),
+        "the stdout envelope must carry the scrubbed path: {out}"
+    );
+}
+
+#[test]
 fn no_input_fails_code_login_before_any_prompt() {
     let (code, _out, err) = run_isolated(
         "noinput-login",
