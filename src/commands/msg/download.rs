@@ -714,11 +714,32 @@ pub(crate) fn refuse_existing_download_target(path: &std::path::Path) -> TeleRes
 }
 
 pub(crate) fn create_download_temp(temp: &std::path::Path) -> TeleResult<std::fs::File> {
-    std::fs::OpenOptions::new()
+    // create_file_private is not used here: on an AlreadyExists path it
+    // reopens the existing file, and a download temp must never be shared.
+    #[cfg(unix)]
+    let open = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(temp)
+    };
+    #[cfg(windows)]
+    let open = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(temp)
-        .map_err(|e| TeleError::Other(format!("cannot create temp file {}: {e}", temp.display())))
+        .and_then(|file| {
+            crate::fs_util::restrict_file_private(temp)?;
+            Ok(file)
+        });
+    #[cfg(not(any(unix, windows)))]
+    let open = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp);
+    open.map_err(|e| TeleError::Other(format!("cannot create temp file {}: {e}", temp.display())))
 }
 
 pub(crate) fn commit_download(
