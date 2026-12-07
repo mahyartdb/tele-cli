@@ -498,6 +498,11 @@ fn dacl_is_owner_only(path: &Path, inheritable: bool) -> std::io::Result<bool> {
 }
 
 #[cfg(windows)]
+pub(crate) fn file_is_owner_only(path: &Path) -> std::io::Result<bool> {
+    dacl_is_owner_only(path, false)
+}
+
+#[cfg(windows)]
 fn set_user_only_dacl(path: &Path, inheritable: bool) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::{PCWSTR, PWSTR};

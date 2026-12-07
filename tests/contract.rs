@@ -3526,6 +3526,20 @@ fn doctor_is_healthy_with_config_env_and_session() {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
     }
+    #[cfg(windows)]
+    {
+        // doctor checks the DACL on Windows too, and a plain `fs::write`
+        // leaves the inherited (world-accessible) ACL in place.
+        let user = std::env::var("USERNAME").unwrap();
+        for path in [dir.join(".env"), dir.join("sessions").join("work.session")] {
+            let status = Command::new("icacls")
+                .arg(&path)
+                .args(["/inheritance:r", "/grant:r", &format!("{user}:(F)")])
+                .status()
+                .expect("icacls is required to build a private-file fixture");
+            assert!(status.success(), "icacls failed for {}", path.display());
+        }
+    }
     // session health is decided by session_has_login (unit-tested in
     // doctor.rs); the contract fixture only proves the CLI plumbing, so the
     // dummy session's failure is expected and must be the only failure.
