@@ -21,15 +21,34 @@ pub mod topic;
 
 use crate::error::TeleError;
 
+pub(crate) const UNTIL_DATE_MAX_TEXT: &str = "2038/01/19 03:14:07 UTC";
+
+pub fn group_digits(n: u32) -> String {
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(*b as char);
+    }
+    out
+}
+
 pub fn validate_limit(value: u32, max: u32, flag: &str) -> Result<u32, TeleError> {
+    // Grouped digits keep the bound readable by the phone scrubber, which
+    // redacts any bare run of 7+ digits as a possible number.
+    let bound = group_digits(max);
     if value == 0 {
         return Err(TeleError::Usage(format!(
-            "--{flag} must be between 1 and {max} (got 0)"
+            "--{flag} must be between 1 and {bound} (got 0)"
         )));
     }
     if value > max {
         Err(TeleError::Usage(format!(
-            "--{flag} too large: {value} (max {max})"
+            "--{flag} too large: {} (max {bound})",
+            group_digits(value)
         )))
     } else {
         Ok(value)
@@ -104,6 +123,32 @@ mod tests {
             validate_limit(10_001, 10_000, "limit"),
             Err(TeleError::Usage(_))
         ));
+        let err = validate_limit(0, 10_000, "limit").unwrap_err();
+        let err_max = validate_limit(10_001, 10_000, "limit").unwrap_err();
+        assert_eq!(
+            err.message(),
+            "--limit must be between 1 and 10,000 (got 0)",
+            "the CLI's own bound must survive scrubbing"
+        );
+        assert_eq!(err_max.message(), "--limit too large: 10,001 (max 10,000)");
+        let err = validate_limit(1_000_001, 1_000_000, "message-limit").unwrap_err();
+        assert!(
+            err.message().contains("1,000,000") && !err.message().contains("[REDACTED]"),
+            "{}",
+            err.message()
+        );
+    }
+
+    #[test]
+    fn until_date_max_text_survives_scrubbing() {
+        let err = TeleError::Usage(format!(
+            "--until is out of range (max {UNTIL_DATE_MAX_TEXT})"
+        ));
+        assert_eq!(
+            err.message(),
+            "--until is out of range (max 2038/01/19 03:14:07 UTC)",
+            "the hyphenated ISO form matches the formatted-phone scrubber"
+        );
     }
 
     #[test]

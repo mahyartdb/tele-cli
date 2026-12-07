@@ -28,9 +28,10 @@ pub(crate) async fn admin_log(args: AdminLogArgs, flags: &GlobalFlags) -> TeleRe
         .transpose()?;
     if let Some(u) = &until {
         if i32::try_from(u.timestamp()).is_err() {
-            return Err(TeleError::Usage(
-                "--until is out of range (max 2038-01-19 03:14:07 UTC)".to_string(),
-            ));
+            return Err(TeleError::Usage(format!(
+                "--until is out of range (max {})",
+                crate::commands::UNTIL_DATE_MAX_TEXT
+            )));
         }
     }
     if let (Some(s), Some(u)) = (&since, &until) {
@@ -101,9 +102,10 @@ pub(crate) async fn admin_log(args: AdminLogArgs, flags: &GlobalFlags) -> TeleRe
             let until_ts = match until.map(|u| i32::try_from(u.timestamp())) {
                 Some(Ok(ts)) => Some(ts),
                 Some(Err(_)) => {
-                    return Err(TeleError::Usage(
-                        "--until is out of range (max 2038-01-19 03:14:07 UTC)".to_string(),
-                    ))
+                    return Err(TeleError::Usage(format!(
+                        "--until is out of range (max {})",
+                        crate::commands::UNTIL_DATE_MAX_TEXT
+                    )))
                 }
                 None => None,
             };

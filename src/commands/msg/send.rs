@@ -512,7 +512,8 @@ pub(crate) fn parse_schedule(value: Option<&str>) -> TeleResult<Option<i32>> {
     }
     i32::try_from(ts).map(Some).map_err(|_| {
         TeleError::Usage(format!(
-            "--schedule {value} is out of range (max 2038-01-19 03:14:07 UTC)"
+            "--schedule {value} is out of range (max {})",
+            crate::commands::UNTIL_DATE_MAX_TEXT
         ))
     })
 }
