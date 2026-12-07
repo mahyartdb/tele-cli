@@ -37,12 +37,7 @@ fn tmp_file_path(path: &Path) -> std::path::PathBuf {
 
 pub fn create_dir_private(path: &Path) -> std::io::Result<()> {
     if path.exists() {
-        if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-            return Err(std::io::Error::other(format!(
-                "refusing to follow symlink at {}",
-                path.display()
-            )));
-        }
+        require_existing_dir(path)?;
         #[cfg(unix)]
         restrict(path, 0o700)?;
         #[cfg(windows)]
@@ -87,15 +82,7 @@ pub fn create_dir_private(path: &Path) -> std::io::Result<()> {
         Err(e) => {
             let _ = std::fs::remove_dir_all(&tmp);
             if e.kind() == std::io::ErrorKind::AlreadyExists {
-                if std::fs::symlink_metadata(path)
-                    .map(|m| m.file_type().is_symlink())
-                    .unwrap_or(false)
-                {
-                    return Err(std::io::Error::other(format!(
-                        "refusing to follow symlink at {}",
-                        path.display()
-                    )));
-                }
+                require_existing_dir(path)?;
                 #[cfg(unix)]
                 restrict(path, 0o700)?;
                 #[cfg(windows)]
@@ -106,6 +93,26 @@ pub fn create_dir_private(path: &Path) -> std::io::Result<()> {
             }
         }
     }
+}
+
+/// An existing path may only be reused as a directory: a symlink would let
+/// the permission tightening below land on someone else's target, and a
+/// regular file must not have its mode or ACL rewritten.
+fn require_existing_dir(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(std::io::Error::other(format!(
+            "refusing to follow symlink at {}",
+            path.display()
+        )));
+    }
+    if !meta.is_dir() {
+        return Err(std::io::Error::other(format!(
+            "cannot use {} as a directory: it exists and is not a directory",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Create `path` when missing without touching the permissions or ACL of a
@@ -969,6 +976,25 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         let err = ensure_dir_private(&file).unwrap_err();
         assert!(err.to_string().contains("not a directory"), "{err}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn create_dir_private_rejects_a_file_in_the_way() {
+        let base = temp_path("create-file");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("sessions");
+        std::fs::write(&file, b"keep").unwrap();
+        let before = permission_write_count(&file);
+        let err = create_dir_private(&file).unwrap_err();
+        assert!(err.to_string().contains("not a directory"), "{err}");
+        assert_eq!(
+            permission_write_count(&file),
+            before,
+            "a file must not have its permissions rewritten as if it were a directory"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
