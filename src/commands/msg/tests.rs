@@ -1800,6 +1800,19 @@ fn sanitize_download_name_falls_back_on_empty() {
 }
 
 #[test]
+fn sanitize_download_name_replaces_control_characters() {
+    assert_eq!(sanitize_download_name("bad\u{1}name.txt"), "bad_name.txt");
+    assert_eq!(sanitize_download_name("line\nbreak.txt"), "line_break.txt");
+    assert_eq!(sanitize_download_name("tab\tname.txt"), "tab_name.txt");
+    assert_eq!(sanitize_download_name("del\u{7f}.txt"), "del_.txt");
+    assert_eq!(
+        sanitize_download_name("zero\u{0}.txt"),
+        "zero_.txt",
+        "NUL must stay sanitized after the control-character branch"
+    );
+}
+
+#[test]
 fn sanitize_download_name_maps_reserved_device_names() {
     for (input, expected) in [
         ("CON", "_CON"),

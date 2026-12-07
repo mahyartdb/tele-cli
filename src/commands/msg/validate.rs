@@ -14,6 +14,10 @@ pub(crate) fn is_reserved_device_name(stem: &str) -> bool {
             .is_some_and(|b| (b'1'..=b'9').contains(b))
 }
 
+pub(crate) fn is_windows_invalid_filename_char(c: char) -> bool {
+    matches!(c, '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+}
+
 pub(crate) fn validate_filename(name: &str) -> TeleResult<()> {
     if name.is_empty() {
         return Err(TeleError::Usage("file name must not be empty".to_string()));
@@ -26,6 +30,11 @@ pub(crate) fn validate_filename(name: &str) -> TeleResult<()> {
     if name.contains(':') {
         return Err(TeleError::Usage(format!(
             "refusing to upload file {name:?}: ':' is not allowed in a Windows file name"
+        )));
+    }
+    if name.chars().any(is_windows_invalid_filename_char) {
+        return Err(TeleError::Usage(format!(
+            "refusing to upload file {name:?}: control characters are not allowed in a file name"
         )));
     }
     let stem = name.split('.').next().unwrap_or(name);

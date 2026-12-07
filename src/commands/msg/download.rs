@@ -615,9 +615,10 @@ pub(crate) fn sanitize_download_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let mut out = String::with_capacity(base.len());
     for c in base.chars() {
-        out.push(match c {
-            '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c => c,
+        out.push(if super::validate::is_windows_invalid_filename_char(c) {
+            '_'
+        } else {
+            c
         });
     }
     let trimmed = out.trim_end_matches([' ', '.']);
@@ -773,6 +774,12 @@ mod tests {
         file.sync_all().unwrap();
         drop(file);
         assert_eq!(std::fs::read(&temp).unwrap(), b"payload");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&temp).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "downloaded media is private to the user");
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 
