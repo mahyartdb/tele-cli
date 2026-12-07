@@ -742,7 +742,7 @@ pub(crate) fn granted_right_names(rights: &AdminRights) -> Vec<&'static str> {
     names
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AdminRights {
     pub(crate) change_info: bool,
     pub(crate) post_messages: bool,
@@ -899,6 +899,36 @@ impl AdminRights {
             || self.manage_direct_messages
             || self.manage_ranks
     }
+
+    pub(crate) fn is_full_set(self) -> bool {
+        self == Self::all()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdminRoute {
+    Builder,
+    Raw,
+    RefuseBasicGroup,
+}
+
+pub(crate) fn admin_route(rights: &AdminRights, basic_group: bool) -> AdminRoute {
+    if rights.needs_raw_edit_admin() && !(basic_group && rights.is_full_set()) {
+        if basic_group {
+            return AdminRoute::RefuseBasicGroup;
+        }
+        return AdminRoute::Raw;
+    }
+    AdminRoute::Builder
+}
+
+pub(crate) fn reject_admin_title_on_basic(basic_group: bool, has_title: bool) -> TeleResult<()> {
+    if basic_group && has_title {
+        return Err(TeleError::Usage(
+            "--title is not supported on basic groups: Telegram admin ranks apply to channels and supergroups only".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn resolve_admin_rights(args: &AdminArgs) -> TeleResult<AdminRights> {
@@ -960,33 +990,37 @@ pub(crate) async fn admin(args: AdminArgs, flags: &GlobalFlags) -> TeleResult<i3
             ensure_chat_peer(&chat, "chat")?;
             let user_peer =
                 entities::resolve_peer(&guard.client, guard.session.as_ref(), &user).await?;
-            if rights.needs_raw_edit_admin() {
-                if matches!(&chat, grammers_client::peer::Peer::Group(_))
-                    && !entities::is_channel(&chat)
-                {
+            let basic_group = matches!(&chat, grammers_client::peer::Peer::Group(_))
+                && !entities::is_channel(&chat);
+            reject_admin_title_on_basic(basic_group, title.is_some())?;
+            match admin_route(&rights, basic_group) {
+                AdminRoute::RefuseBasicGroup => {
                     return Err(TeleError::Usage(
                         "admin rights other, manage_topics, post_stories, edit_stories, delete_stories, manage_direct_messages, and manage_ranks require a channel or supergroup".to_string(),
                     ));
                 }
-                guard
-                    .client
-                    .invoke(&tl::functions::channels::EditAdmin {
-                        channel: entities::input_channel(&chat)
-                            .await
-                            .map_err(tele_invocation)?,
-                        user_id: entities::input_user(&user_peer)
-                            .await
-                            .map_err(tele_invocation)?,
-                        admin_rights: rights.to_raw(),
-                        rank: title,
-                    })
-                    .await
-                    .map_err(tele_invocation)?;
-                return Ok(serde_json::json!({
-                    "chat": target,
-                    "user": user,
-                    "promote": promote,
-                    "demote": demote}));
+                AdminRoute::Raw => {
+                    guard
+                        .client
+                        .invoke(&tl::functions::channels::EditAdmin {
+                            channel: entities::input_channel(&chat)
+                                .await
+                                .map_err(tele_invocation)?,
+                            user_id: entities::input_user(&user_peer)
+                                .await
+                                .map_err(tele_invocation)?,
+                            admin_rights: rights.to_raw(),
+                            rank: title,
+                        })
+                        .await
+                        .map_err(tele_invocation)?;
+                    return Ok(serde_json::json!({
+                        "chat": target,
+                        "user": user,
+                        "promote": promote,
+                        "demote": demote}));
+                }
+                AdminRoute::Builder => {}
             }
             let chat_ref = entities::peer_ref(&chat).await.map_err(tele_invocation)?;
             let user_ref = entities::peer_ref(&user_peer)

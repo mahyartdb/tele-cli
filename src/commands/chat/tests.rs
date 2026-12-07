@@ -4976,3 +4976,41 @@ fn reject_admin_subset_on_basic_refuses_rights_on_basic_groups_only() {
     assert!(reject_admin_subset_on_basic(&supergroup, true).is_ok());
     assert!(reject_admin_subset_on_basic(&basic, false).is_ok());
 }
+
+#[test]
+fn full_admin_promote_routes_to_the_builder_on_basic_groups() {
+    assert_eq!(
+        admin_route(&AdminRights::all(), true),
+        AdminRoute::Builder,
+        "a basic group has no granular admins: full admin is exactly what it can grant"
+    );
+    assert_eq!(
+        admin_route(&AdminRights::all(), false),
+        AdminRoute::Raw,
+        "on a supergroup the full set includes raw-only rights"
+    );
+    for subset in [AdminRights::moderator(), AdminRights::editor()] {
+        assert_eq!(
+            admin_route(&subset, true),
+            AdminRoute::RefuseBasicGroup,
+            "a subset carrying a raw-only right must not become full admin on a basic group"
+        );
+    }
+    assert_eq!(
+        admin_route(&AdminRights::from_string("pin").unwrap(), true),
+        AdminRoute::Builder,
+        "a builder-expressible subset routes to the builder; reject_admin_subset_on_basic refuses it"
+    );
+    assert_eq!(admin_route(&AdminRights::none(), true), AdminRoute::Builder);
+}
+
+#[test]
+fn admin_title_is_refused_on_basic_groups_instead_of_dropped() {
+    let err = reject_admin_title_on_basic(true, true).unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(ref m) if m.contains("--title")),
+        "{err:?}"
+    );
+    assert!(reject_admin_title_on_basic(true, false).is_ok());
+    assert!(reject_admin_title_on_basic(false, true).is_ok());
+}

@@ -2426,31 +2426,37 @@ pub(crate) async fn chat_admin_core(
     ensure_chat_peer(&chat, "chat admin")?;
     let user_peer =
         entities::resolve_peer(&shares.client, shares.session.as_ref(), &params.user).await?;
-    if rights.needs_raw_edit_admin() {
-        if matches!(&chat, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(&chat) {
+    let basic_group =
+        matches!(&chat, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(&chat);
+    reject_admin_title_on_basic(basic_group, params.title.is_some())?;
+    match admin_route(&rights, basic_group) {
+        AdminRoute::RefuseBasicGroup => {
             return Err(TeleError::Usage(
                 "admin rights other, manage_topics, post_stories, edit_stories, delete_stories, manage_direct_messages, and manage_ranks require a channel or supergroup".to_string(),
             ));
         }
-        shares
-            .client
-            .invoke(&tl::functions::channels::EditAdmin {
-                channel: entities::input_channel(&chat)
-                    .await
-                    .map_err(tele_invocation)?,
-                user_id: entities::input_user(&user_peer)
-                    .await
-                    .map_err(tele_invocation)?,
-                admin_rights: rights.to_raw(),
-                rank: params.title.clone(),
-            })
-            .await
-            .map_err(tele_invocation)?;
-        return Ok(serde_json::json!({
-            "chat": params.chat,
-            "user": params.user,
-            "promote": params.promote,
-            "demote": params.demote}));
+        AdminRoute::Raw => {
+            shares
+                .client
+                .invoke(&tl::functions::channels::EditAdmin {
+                    channel: entities::input_channel(&chat)
+                        .await
+                        .map_err(tele_invocation)?,
+                    user_id: entities::input_user(&user_peer)
+                        .await
+                        .map_err(tele_invocation)?,
+                    admin_rights: rights.to_raw(),
+                    rank: params.title.clone(),
+                })
+                .await
+                .map_err(tele_invocation)?;
+            return Ok(serde_json::json!({
+                "chat": params.chat,
+                "user": params.user,
+                "promote": params.promote,
+                "demote": params.demote}));
+        }
+        AdminRoute::Builder => {}
     }
     let chat_ref = entities::peer_ref(&chat).await.map_err(tele_invocation)?;
     let user_ref = entities::peer_ref(&user_peer)
