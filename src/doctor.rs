@@ -47,7 +47,12 @@ fn is_private(path: &std::path::Path) -> Option<bool> {
         .map(|m| m.permissions().mode() & 0o077 == 0)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn is_private(path: &std::path::Path) -> Option<bool> {
+    crate::fs_util::file_is_owner_only(path).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn is_private(_path: &std::path::Path) -> Option<bool> {
     None
 }
@@ -347,6 +352,22 @@ mod tests {
     fn is_private_missing_path_is_unknown() {
         let dir = temp_dir("perm");
         assert_eq!(is_private(&dir.join("nope")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn is_private_answers_on_windows() {
+        let dir = temp_dir("perm-win");
+        let file = dir.join("work.session");
+        std::fs::write(&file, b"dummy").unwrap();
+        assert_eq!(
+            is_private(&file),
+            Some(false),
+            "an inherited ACL grants other users access; doctor must see that"
+        );
+        crate::fs_util::restrict_file_private(&file).unwrap();
+        assert_eq!(is_private(&file), Some(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
