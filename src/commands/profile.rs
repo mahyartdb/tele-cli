@@ -83,6 +83,7 @@ pub async fn run(cmd: ProfileCmd, flags: &GlobalFlags) -> TeleResult<i32> {
 }
 
 async fn get(args: GetArgs, flags: &GlobalFlags) -> TeleResult<i32> {
+    validate_get(&args)?;
     let config_path = flags.config_path.clone();
     let dry_run = flags.dry_run;
     let json = flags.json;
@@ -394,6 +395,9 @@ async fn photo(args: PhotoArgs, flags: &GlobalFlags) -> TeleResult<i32> {
 
 pub(crate) fn validate_photos(args: &PhotosArgs) -> TeleResult<()> {
     crate::commands::validate_limit(args.limit, 100, "limit")?;
+    if let Some(user) = &args.user {
+        crate::chat_target::ChatTarget::parse_flag(user, "user")?;
+    }
     Ok(())
 }
 
@@ -753,7 +757,10 @@ impl From<&EmojiStatusParams> for EmojiStatusArgs {
     }
 }
 
-fn validate_get(_args: &GetArgs) -> TeleResult<()> {
+fn validate_get(args: &GetArgs) -> TeleResult<()> {
+    if let Some(chat) = &args.chat {
+        crate::chat_target::ChatTarget::parse_flag(chat, "chat")?;
+    }
     Ok(())
 }
 
@@ -1996,6 +2003,49 @@ mod tests {
             limit: 100,
         };
         assert!(validate_photos(&args).is_ok());
+    }
+
+    #[test]
+    fn validate_get_and_photos_reject_bad_targets_offline() {
+        for bad in [
+            "   ",
+            "-99999999999999999999",
+            "t.me/durov/abc",
+            "tg://topic?id=1",
+            "https://t.me/durov/42",
+        ] {
+            let err = validate_get(&GetArgs {
+                chat: Some(bad.to_string()),
+                show_phone: false,
+                redact_phones: false,
+            })
+            .unwrap_err();
+            assert!(
+                matches!(err, TeleError::Usage(_)),
+                "profile get {bad:?}: {err:?}"
+            );
+            let err = validate_photos(&PhotosArgs {
+                user: Some(bad.to_string()),
+                limit: 10,
+            })
+            .unwrap_err();
+            assert!(
+                matches!(err, TeleError::Usage(_)),
+                "profile photos {bad:?}: {err:?}"
+            );
+        }
+        assert!(validate_get(&GetArgs {
+            chat: Some("@durov".to_string()),
+            show_phone: false,
+            redact_phones: false,
+        })
+        .is_ok());
+        assert!(validate_get(&GetArgs {
+            chat: None,
+            show_phone: false,
+            redact_phones: false,
+        })
+        .is_ok());
     }
 
     #[test]
