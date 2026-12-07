@@ -234,16 +234,7 @@ pub async fn run(args: &WizardArgs, flags: &GlobalFlags) -> TeleResult<i32> {
         .accounts
         .contains_key(&name);
     if is_new {
-        let path = match flags.config_path.clone() {
-            Some(p) => p,
-            None => dir.join("config.toml"),
-        };
-        crate::config::update_config(Some(&path), |cfg| {
-            cfg.accounts
-                .entry(name.clone())
-                .or_insert_with(crate::config::AccountConfig::default);
-            Ok(())
-        })?;
+        crate::commands::account::ensure_account_config_entry(&name, flags.config_path.as_deref())?;
     }
     let steps = next_steps(&name);
     let data = serde_json::json!({
