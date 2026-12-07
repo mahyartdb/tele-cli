@@ -1733,6 +1733,10 @@ fn validate_filename_rejects_windows_aliases() {
         "prn",
         "com1",
         "lpt9",
+        "bad\u{1}name.txt",
+        "line\nbreak.txt",
+        "tab\tname.txt",
+        "del\u{7f}.txt",
     ] {
         assert!(
             matches!(validate_filename(bad), Err(TeleError::Usage(_))),
