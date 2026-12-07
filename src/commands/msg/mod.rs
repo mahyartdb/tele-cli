@@ -918,6 +918,16 @@ pub(crate) fn validate_get(args: &GetArgs) -> TeleResult<()> {
         ));
     }
     crate::commands::validate_limit(args.limit, 10_000, "limit")?;
+    if args.id.is_some_and(|id| id <= 0) {
+        return Err(TeleError::Usage(
+            "--id must be a positive message ID".to_string(),
+        ));
+    }
+    if args.offset_id.is_some_and(|offset| offset < 0) {
+        return Err(TeleError::Usage(
+            "--offset-id must not be negative".to_string(),
+        ));
+    }
     let target = get_target_message_id(&GetParams::from(args))?;
     if args.watch && target.is_none() {
         return Err(TeleError::Usage(
@@ -2933,6 +2943,11 @@ pub(crate) async fn search_core(
 pub(crate) fn validate_export(args: &ExportArgs) -> TeleResult<()> {
     crate::chat_target::ChatTarget::parse_flag(&args.chat, "chat")?;
     crate::commands::validate_limit(args.limit, 100_000, "limit")?;
+    if args.offset_id.is_some_and(|offset| offset < 0) {
+        return Err(TeleError::Usage(
+            "--offset-id must not be negative".to_string(),
+        ));
+    }
     if !matches!(args.format.as_str(), "jsonl" | "txt") {
         return Err(TeleError::Usage(format!(
             "unknown --format {} (use jsonl or txt)",

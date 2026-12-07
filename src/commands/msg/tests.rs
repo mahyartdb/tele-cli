@@ -1034,6 +1034,51 @@ fn validate_get_rejects_deep_link_plus_explicit_id() {
 }
 
 #[test]
+fn validate_get_rejects_non_positive_id_and_offset_id() {
+    for id in [0, -3] {
+        let args = GetArgs {
+            chat: "@durov".to_string(),
+            id: Some(id),
+            ids: Vec::new(),
+            limit: 10,
+            offset_id: None,
+            last: false,
+            watch: false,
+            timeout_secs: 60,
+            poll_interval: 2,
+            replied: false,
+        };
+        let err = validate_get(&args).unwrap_err();
+        assert!(
+            matches!(err, TeleError::Usage(ref m) if m.contains("--id")),
+            "id {id}: {err:?}"
+        );
+    }
+    let args = GetArgs {
+        chat: "@durov".to_string(),
+        id: None,
+        ids: Vec::new(),
+        limit: 10,
+        offset_id: Some(-5),
+        last: false,
+        watch: false,
+        timeout_secs: 60,
+        poll_interval: 2,
+        replied: false,
+    };
+    let err = validate_get(&args).unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(ref m) if m.contains("--offset-id")),
+        "{err:?}"
+    );
+    let ok = GetArgs {
+        offset_id: Some(0),
+        ..args
+    };
+    assert!(validate_get(&ok).is_ok(), "0 means start from the newest");
+}
+
+#[test]
 fn validate_get_rejects_target_message_with_listing_flags() {
     for (id, offset_id, last) in [
         (None, None, true),
@@ -4974,6 +5019,32 @@ fn click_button_contains_conflicts_with_button_and_index_via_clap() {
     assert!(
         res3.is_err(),
         "expected conflict for --button + --button-index"
+    );
+}
+
+#[test]
+fn validate_export_rejects_negative_offset_id() {
+    let args = ExportArgs {
+        chat: "@durov".to_string(),
+        format: "jsonl".to_string(),
+        out: None,
+        limit: 10,
+        offset_id: Some(-5),
+        since: None,
+        until: None,
+    };
+    let err = validate_export(&args).unwrap_err();
+    assert!(
+        matches!(err, TeleError::Usage(ref m) if m.contains("--offset-id")),
+        "{err:?}"
+    );
+    let ok = ExportArgs {
+        offset_id: Some(0),
+        ..args
+    };
+    assert!(
+        validate_export(&ok).is_ok(),
+        "0 means start from the newest"
     );
 }
 
