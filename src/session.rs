@@ -1174,9 +1174,23 @@ pub async fn write_native_from_telethon(
     pre_restrict_sidecars(name)?;
     let tmp_path = tmp_session_path(name);
     let _ = std::fs::remove_file(&tmp_path);
-    crate::fs_util::write_file_private(&tmp_path, &[])?;
-    crate::fs_util::restrict_file_private(&tmp_path)?;
-    let session = SqliteSession::open(&tmp_path).await?;
+    let opened = async {
+        crate::fs_util::write_file_private(&tmp_path, &[])?;
+        crate::fs_util::restrict_file_private(&tmp_path)?;
+        Ok::<_, anyhow::Error>(SqliteSession::open(&tmp_path).await?)
+    }
+    .await;
+    let session = match opened {
+        Ok(session) => session,
+        Err(e) => {
+            drop(lock);
+            cleanup_partial_import(name);
+            return Err(e.context(format!(
+                "failed to author native session from Telethon schema v{}",
+                data.schema_version
+            )));
+        }
+    };
     let write_result = async {
         session.set_home_dc_id(data.dc_id).await?;
         session
