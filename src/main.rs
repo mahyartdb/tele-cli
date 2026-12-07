@@ -714,6 +714,7 @@ mod tests {
             show_token: false,
             qr_timeout_secs: 300,
             stage: stage.map(str::to_string),
+            code: None,
         }
     }
 

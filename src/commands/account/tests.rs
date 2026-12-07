@@ -20,6 +20,7 @@ fn login_args(method: &str, phone: Option<&str>) -> LoginArgs {
         show_token: false,
         qr_timeout_secs: DEFAULT_QR_TIMEOUT_SECS,
         stage: None,
+        code: None,
     }
 }
 
@@ -82,6 +83,29 @@ fn test_flags(command: &str, json: bool, dry_run: bool, config: &std::path::Path
         config_path: Some(config.to_path_buf()),
         command: command.to_string(),
     }
+}
+
+#[test]
+fn login_code_requires_stage_code_and_digits() {
+    assert!(validate_login_code(None, None).is_ok());
+    assert!(validate_login_code(Some(LoginStage::Code), None).is_ok());
+    assert!(validate_login_code(Some(LoginStage::Code), Some("15030")).is_ok());
+    assert!(validate_login_code(Some(LoginStage::Code), Some(" 15030 ")).is_ok());
+    for bad in ["", "  ", "abc", "15x30", "15030\n77777"] {
+        assert!(
+            validate_login_code(Some(LoginStage::Code), Some(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+    assert!(validate_login_code(Some(LoginStage::Begin), Some("15030")).is_err());
+    assert!(validate_login_code(None, Some("15030")).is_err());
+}
+
+#[test]
+fn login_args_carries_code() {
+    let mut args = login_args("code", Some("+15550100"));
+    args.code = Some("15030".to_string());
+    assert_eq!(args.code.as_deref(), Some("15030"));
 }
 
 #[test]

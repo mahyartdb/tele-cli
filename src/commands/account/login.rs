@@ -30,6 +30,12 @@ pub struct LoginArgs {
     pub(crate) qr_timeout_secs: u64,
     #[arg(long, help = STAGE_HELP)]
     pub(crate) stage: Option<String>,
+    #[arg(
+        long,
+        value_name = "CODE",
+        help = "supply the login code non-interactively with --stage code (telegram sends it to your device)"
+    )]
+    pub(crate) code: Option<String>,
 }
 
 pub(crate) const STAGE_HELP: &str = "run code login stepwise across invocations: begin | code | status | cancel | resend | cancel-code (cancel discards the local pending state only; cancel-code also asks the server to invalidate the sent code)";
@@ -98,6 +104,7 @@ pub(crate) async fn login(args: &LoginArgs, flags: &GlobalFlags) -> TeleResult<i
         )?),
         None => None,
     };
+    staged_login::validate_login_code(stage, args.code.as_deref())?;
     if let Some(stage) = stage {
         if let Some(message) =
             argv_phone_warning(args.phone.as_deref(), std::io::stderr().is_terminal())

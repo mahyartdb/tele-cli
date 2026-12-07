@@ -21,6 +21,22 @@ pub(crate) enum LoginStage {
     CancelCode,
 }
 
+pub(crate) fn validate_login_code(stage: Option<LoginStage>, code: Option<&str>) -> TeleResult<()> {
+    let Some(code) = code else {
+        return Ok(());
+    };
+    if stage != Some(LoginStage::Code) {
+        return Err(TeleError::Usage("--code requires --stage code".to_string()));
+    }
+    let code = code.trim();
+    if code.is_empty() || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(TeleError::Usage(
+            "--code must be the numeric code from Telegram".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 impl LoginStage {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -66,7 +82,6 @@ pub(crate) fn validate_staged(
     }
     Ok(stage)
 }
-
 pub(crate) use crate::commands::account::PendingLogin;
 
 pub(crate) const UNSENT_CODE_HASH: &str = "code-request-unconfirmed";
@@ -221,7 +236,7 @@ pub(crate) async fn staged_login(
             )
         }
         LoginStage::Begin => staged_begin(args, flags, phone.as_deref()).await,
-        LoginStage::Code => staged_code(args, flags).await,
+        LoginStage::Code => staged_code(args, flags, args.code.as_deref()).await,
         LoginStage::Resend => staged_resend(args, flags).await,
         LoginStage::CancelCode => staged_cancel_code(args, flags).await,
     }
@@ -386,7 +401,11 @@ pub(crate) async fn send_login_code(
     }
 }
 
-pub(crate) async fn staged_code(args: &LoginArgs, flags: &GlobalFlags) -> TeleResult<i32> {
+pub(crate) async fn staged_code(
+    args: &LoginArgs,
+    flags: &GlobalFlags,
+    supplied_code: Option<&str>,
+) -> TeleResult<i32> {
     let pending = require_pending(&args.name)?;
     let credentials = creds()?;
     ensure_account_config_entry(&args.name, flags.config_path.as_deref())?;
@@ -406,7 +425,7 @@ pub(crate) async fn staged_code(args: &LoginArgs, flags: &GlobalFlags) -> TeleRe
             }
         };
     let mut signed_in = false;
-    let result = staged_code_flow(&guard, &pending, flags, &mut signed_in).await;
+    let result = staged_code_flow(&guard, &pending, flags, &mut signed_in, supplied_code).await;
     drop(guard);
     if result.is_err() && !session_existed_before && !signed_in {
         cleanup_partial_session(&args.name).await;
@@ -419,6 +438,7 @@ pub(crate) async fn staged_code_flow(
     pending: &PendingLogin,
     flags: &GlobalFlags,
     signed_in: &mut bool,
+    supplied_code: Option<&str>,
 ) -> TeleResult<i32> {
     ensure_code_requested(pending)?;
     guard.rate_limiter.acquire().await;
@@ -436,10 +456,15 @@ pub(crate) async fn staged_code_flow(
     let mut stderr = std::io::stderr();
     let prompt = code_prompt(Some(&pending.phone), stderr.is_terminal());
     for attempt in 1..=MAX_CODE_ATTEMPTS {
-        let Some(code_line) = prompt_line(&prompt, &mut stdin, &mut stderr)? else {
-            return Err(TeleError::Usage(
-                "no code entered (stdin closed)".to_string(),
-            ));
+        let code_line = if attempt == 1 && supplied_code.is_some() {
+            supplied_code.unwrap_or_default().to_string()
+        } else {
+            let Some(line) = prompt_line(&prompt, &mut stdin, &mut stderr)? else {
+                return Err(TeleError::Usage(
+                    "no code entered (stdin closed)".to_string(),
+                ));
+            };
+            line
         };
         let code = zeroize::Zeroizing::new(code_line.trim().to_string());
         match raw_sign_in(&guard.client, &guard.session, pending, &code).await {
