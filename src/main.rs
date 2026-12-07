@@ -333,7 +333,11 @@ fn main() -> std::process::ExitCode {
         .stack_size(MAIN_RUNTIME_STACK_SIZE)
         .spawn(move || {
             let code = runtime.block_on(async {
+                // biased: a command that already finished must win over a
+                // SIGINT that landed in the same poll, or its real exit code
+                // and envelope are discarded for a spurious 130.
                 tokio::select! {
+                    biased;
                     code = run_command(cli.command, &flags) => code,
                     _ = tokio::signal::ctrl_c() => {
                         if is_streaming_command(&flags.command) {
