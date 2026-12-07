@@ -120,10 +120,13 @@ fn tool_for_meta(meta: &McpRouteMeta, exec: &ExecEntry) -> Tool {
     if meta.destructive {
         description.push_str(destructive_suffix());
     }
-    let input_schema = match (exec.schema_fn)() {
+    let mut input_schema = match (exec.schema_fn)() {
         serde_json::Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
+    if meta.destructive {
+        advertise_confirm(&mut input_schema);
+    }
     let annotations = ToolAnnotations::new()
         .read_only(meta.read_only)
         .destructive(meta.destructive)
@@ -134,6 +137,26 @@ fn tool_for_meta(meta: &McpRouteMeta, exec: &ExecEntry) -> Tool {
         });
     Tool::new(meta.tool_name.clone(), description, Arc::new(input_schema))
         .with_annotations(annotations)
+}
+
+/// The description tells the model to resend with `confirm=true`, so the
+/// schema has to accept that key: `Params` structs are
+/// `deny_unknown_fields`, which emits `additionalProperties: false` and
+/// would have a validating client reject the very call the gate asks for.
+/// The gate strips `confirm` before `Params` parsing.
+fn advertise_confirm(schema: &mut serde_json::Map<String, serde_json::Value>) {
+    let properties = schema
+        .entry("properties")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(properties) = properties.as_object_mut() {
+        properties.insert(
+            "confirm".to_string(),
+            serde_json::json!({
+                "type": "boolean",
+                "description": "Set true to execute this destructive op. Omit it to receive a ConfirmRequired preview of what would happen.",
+            }),
+        );
+    }
 }
 
 fn text_result(value: serde_json::Value, is_error: bool) -> CallToolResult {
@@ -1012,6 +1035,43 @@ mod tests {
             .as_ref()
             .unwrap()
             .contains("arguments.confirm=true"));
+        // A schema-validating client must be able to send the confirm the
+        // description asks for: the destructive tool's own inputSchema has
+        // to declare it, or additionalProperties:false rejects the call.
+        let delete_props = delete.input_schema["properties"]
+            .as_object()
+            .expect("destructive tool has properties");
+        assert_eq!(
+            delete_props["confirm"]["type"],
+            serde_json::json!("boolean"),
+            "destructive tools must declare confirm: {}",
+            serde_json::Value::Object(delete.input_schema.as_ref().clone())
+        );
+        assert!(
+            delete_props["confirm"]
+                .get("description")
+                .and_then(|d| d.as_str())
+                .is_some_and(|d| !d.is_empty()),
+            "confirm carries a description"
+        );
+        let required = delete.input_schema["required"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !required.iter().any(|r| r == "confirm"),
+            "confirm stays optional: omitting it is how a preview is requested"
+        );
+        for name in ["msg_send", "msg_get"] {
+            let props = by_name[name].input_schema["properties"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                !props.contains_key("confirm"),
+                "{name} is not destructive and must not advertise confirm"
+            );
+        }
     }
 
     #[test]
