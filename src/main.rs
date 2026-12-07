@@ -538,9 +538,28 @@ fn password_requests_prompt(matches: &clap::ArgMatches) -> bool {
 
 fn login_may_prompt(args: &account::LoginArgs) -> bool {
     if let Some(stage) = args.stage.as_deref() {
-        return stage == "code";
+        if stage != "code" {
+            return false;
+        }
+        return !args
+            .code
+            .as_deref()
+            .is_some_and(|code| !code.trim().is_empty());
     }
     args.method != "qr"
+}
+
+fn login_prompt_reason(args: &account::LoginArgs) -> &'static str {
+    let code_supplied = args
+        .code
+        .as_deref()
+        .is_some_and(|code| !code.trim().is_empty());
+    if code_supplied {
+        // --code covers the first attempt; stdin is only read if the
+        // account then asks for its 2FA password.
+        return "the 2FA password";
+    }
+    "the login code or 2FA password"
 }
 
 fn no_input_violation(command: &Command, matches: &clap::ArgMatches) -> Option<String> {
@@ -549,7 +568,10 @@ fn no_input_violation(command: &Command, matches: &clap::ArgMatches) -> Option<S
             if args.phone.as_deref().is_some_and(|p| !p.trim().is_empty()) {
                 Some("--phone on argv under --no-input is rejected (visible in process listings and shell history); use TELE_PHONE instead".to_string())
             } else {
-                Some("account login would prompt for the login code or 2FA password".to_string())
+                Some(format!(
+                    "account login would prompt for {}; pass --code with --stage code for the code step",
+                    login_prompt_reason(args)
+                ))
             }
         }
         Command::Account(account::AccountCmd::Phone(args))
@@ -772,6 +794,12 @@ mod tests {
         assert!(super::login_may_prompt(&login_args("code", None)));
         assert!(!super::login_may_prompt(&login_args("qr", None)));
         assert!(super::login_may_prompt(&login_args("code", Some("code"))));
+        let mut with_code = login_args("code", Some("code"));
+        with_code.code = Some("12345".to_string());
+        assert!(
+            !super::login_may_prompt(&with_code),
+            "--stage code --code reads no stdin on the first attempt"
+        );
         for stage in ["begin", "status", "cancel", "resend", "cancel-code"] {
             assert!(
                 !super::login_may_prompt(&login_args("code", Some(stage))),
