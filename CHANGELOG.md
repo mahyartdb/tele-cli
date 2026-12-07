@@ -15,6 +15,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - `docs/architecture.md`: the MCP tool count said 90; the routed surface and the contract both say 93. The `commands/` file tree also listed `account.rs`/`msg.rs`/`chat.rs` as single files; they are directories, and `cache.rs`, `dialog` folder ops and story subcommands were missing.
 - `CONTRIBUTING.md`: the same stale `commands/` tree, and the MCP server version said rmcp 3.1 (3.10 in `Cargo.toml`).
+- `chat admin --promote` works on basic groups again. The plain promote resolves to the full right set, which routed through the raw `channels.EditAdmin` call, and that path refuses basic groups — so following the usage advice ("re-run without `--preset`/`--rights`") hit the same refusal. A full-set promote on a basic group now takes the builder path, whose `messages.EditChatAdmin{is_admin:true}` is exactly the full admin a basic group can grant. Subsets on a basic group are still refused. `--title` on a basic group promote is now a usage error instead of being silently dropped (basic groups store no admin rank).
+- `chat kick --rights` on a basic group fails with a usage error for every right except `view_messages`. Only the ten granular rights were guarded; builder-level rights such as `send_stickers:false` passed validation, connected, and then failed with an opaque `CHAT_INVALID` that grammers fabricates for a basic group.
+- `tele doctor` checks file privacy on Windows. The permission check was a no-op there, so a session or `.env` file readable by every local user reported `ok`. It now reads the DACL, like the unix mode check.
+- `create_dir_private` refuses a regular file at the target path. It used to treat any existing non-symlink path as the directory, rewrite the file's mode or ACL, and report success.
+- The `--json` usage-error envelope on stdout is scrubbed. A `--config` path or `TELE_APP_DIR` value that looked like a phone number was redacted on stderr but echoed verbatim in the envelope.
+- `chat edit --title` and `--about` measure length in UTF-16 units, like `chat create`, so an emoji-heavy title fails with a usage error instead of a raw server error.
+- `msg get --id`, `msg get --offset-id` and `msg export --offset-id` validate offline. A zero or negative `--id`, or a negative `--offset-id`, used to pass validation, connect, and then fail at the RPC; they are now usage errors before any connection.
+- File names containing control characters are refused on upload and replaced on download. `0x01`–`0x1F` and `0x7F` passed both validators; Windows rejects such names, so one hostile document name from a peer aborted a whole `msg download --all` run.
+- `profile get` and `profile photos` validate `--chat`/`--user` offline, like every sibling command, instead of after connecting.
+- `tele raw --dry-run` no longer previews calls that are guaranteed to fail: an empty `id` list (`messages.SendScheduledMessages`, `messages.GetMessagesViews`), an empty `phones` list (`contacts.DeleteByPhones`), and a missing `authorization_ttl_days` (`account.SetAuthorizationTTL`) are now usage errors before connect, on the CLI, serve and MCP paths alike.
+- `wizard` registers the account under the config lock, re-checking the name collision there. The check ran before the prompts and the write ran later unlocked, so two concurrent processes could both register case-colliding names.
+- A Telethon session import that fails at the SQLite open no longer leaves its temp file behind in the sessions directory.
+- On unix, downloaded media is created `0600`, matching every other file `tele` writes; it inherited the umask and was typically `0644`.
+- A command that finishes in the same poll as a Ctrl-C keeps its real exit code and output. The interrupt could win the race and replace a successful result with exit 130 and a second envelope.
 
 ## [0.16.0] - 2026-11-22
 

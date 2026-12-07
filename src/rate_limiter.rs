@@ -218,7 +218,11 @@ mod tests {
     fn tiny_rate_is_unlimited_instead_of_overflowing_the_deadline() {
         for rate in [1e-20, 1e-300, f64::MIN_POSITIVE] {
             let rl = RateLimiter::new(Some(rate));
-            assert_eq!(rl.capacity, u64::MAX, "{rate} is slower than one token per hour");
+            assert_eq!(
+                rl.capacity,
+                u64::MAX,
+                "{rate} is slower than one token per hour"
+            );
             assert!(rl.available_tokens() > 0, "{rate}");
             let deadline = rl.token_deadline();
             assert!(
@@ -228,7 +232,10 @@ mod tests {
             rl.maybe_refill();
         }
         let rl = RateLimiter::new(Some(1.0 / 60.0));
-        assert_eq!(rl.capacity, 1, "exactly one token per hour is a real budget");
+        assert_eq!(
+            rl.capacity, 1,
+            "exactly one token per hour is a real budget"
+        );
         assert_eq!(rl.capacity, 1);
         rl.tokens.store(0, Ordering::Release);
         let deadline = rl.token_deadline();
