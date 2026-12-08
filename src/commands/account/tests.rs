@@ -1,9 +1,9 @@
 use super::*;
 use crate::commands::account::login::{
-    argv_phone_warning, load_pending_document_under, pending_dir_under, qr_token_lines,
-    remove_pending_document_under, resolve_phone, should_print_token, validate_login,
-    DEFAULT_QR_TIMEOUT_SECS, MAX_QR_TIMEOUT_SECS, QR_TOKEN_NON_TTY_WARNING, STAGE_HELP,
-    TELE_PHONE_ENV,
+    argv_code_warning, argv_phone_warning, load_pending_document_under, pending_dir_under,
+    qr_can_be_shown, qr_token_lines, remove_pending_document_under, resolve_phone,
+    should_print_token, validate_login, DEFAULT_QR_TIMEOUT_SECS, MAX_QR_TIMEOUT_SECS,
+    QR_TOKEN_NON_TTY_WARNING, STAGE_HELP, TELE_PHONE_ENV,
 };
 use crate::commands::account::password::*;
 use crate::commands::account::phone::*;
@@ -201,6 +201,43 @@ pub(crate) fn argv_phone_warning_fires_whenever_phone_is_passed() {
     assert!(argv_phone_warning(Some("+15551234567"), true).is_some());
     assert!(argv_phone_warning(None, false).is_none());
     assert!(argv_phone_warning(None, true).is_none());
+}
+
+#[test]
+fn qr_is_refused_up_front_when_it_can_never_be_shown() {
+    assert!(
+        !qr_can_be_shown(false, false, false),
+        "no TTY, no --show-token"
+    );
+    assert!(
+        !qr_can_be_shown(false, true, true),
+        "--quiet on a TTY suppresses the QR"
+    );
+    assert!(
+        qr_can_be_shown(true, false, false),
+        "--show-token works without a TTY"
+    );
+    assert!(
+        qr_can_be_shown(true, true, false),
+        "--show-token works in quiet mode too"
+    );
+    assert!(qr_can_be_shown(false, false, true), "a TTY renders the QR");
+}
+
+#[test]
+fn argv_code_warning_fires_only_for_a_supplied_code() {
+    let warning = argv_code_warning(Some("12345")).expect("a code on argv must warn");
+    assert!(warning.contains("--code"), "{warning}");
+    assert!(
+        warning.contains("stdin"),
+        "the warning names the safer channel: {warning}"
+    );
+    assert!(
+        !warning.contains("12345"),
+        "the warning never echoes the code"
+    );
+    assert!(argv_code_warning(None).is_none());
+    assert!(argv_code_warning(Some("   ")).is_none());
 }
 
 #[test]
