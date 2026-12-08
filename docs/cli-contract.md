@@ -200,6 +200,23 @@ Rules:
 - `--qr-timeout-secs <n>` (default 300, must be above 0 and at most 86400) sets the overall QR-login deadline. Transient update-stream errors during QR polling are retried with backoff, up to 3 times, before the command fails. On timeout, the command fails with a clear error instead of polling forever.
 - If the account was not authorized at entry and the login fails or is aborted, the command removes the session files it created (session, lock, and SQLite sidecars). `account list` therefore never shows a phantom entry. Pending staged-login and phone-change files are purged for the account name case-insensitively, so a differently-cased leftover on a case-sensitive filesystem cannot survive.
 
+### Staged (non-interactive) login
+
+`--stage` runs code login stepwise, one invocation per step, so no terminal needs to stay attached. Stages: `begin | code | status | cancel | resend | cancel-code`. `--stage` requires `--method code` (the default).
+
+```bash
+TELE_PHONE=+15551234567 tele account login --name N --method code --stage begin --json
+tele account login --name N --stage code --json     # reads the code from stdin
+tele account login --name N --stage code --code 12345 --json
+```
+
+- `begin` requires the phone (`--phone` or `TELE_PHONE`), asks Telegram to send the code, and stores a pending login. Its JSON row is `{"stage":"begin","pending":true}`. The success row for `code` is `{"stage":"code","authorized":true,"method":"code"}`.
+- `code` redeems it. Without `--code` it reads the code from stdin, up to 3 attempts. `--code CODE` supplies it non-interactively for the first attempt and is refused unless `--stage code` is set and the value is digits only; a rejected `--code` falls back to the stdin prompt for the remaining attempts. Neither the value nor a rejected-code message is ever echoed.
+- On an account with two-step verification the password is still read from stdin after the code is accepted (up to 3 attempts), so `--stage code --code` is not fully non-interactive there.
+- Under `--no-input`, `--stage code` is rejected as prompting unless `--code` is given; with `--code` the guard steps aside, and a 2FA account then fails closed at the password read.
+- `status` reports the pending login without contacting Telegram. `resend` asks for a fresh code and updates the pending hash. `cancel` discards the local pending state only; `cancel-code` also asks the server to invalidate the sent code.
+- Invalid codes exhaust with a Usage error naming the account; an expired code discards the pending state with an Auth error. Both name the full `tele account login --name N …` command to run next.
+
 Human mode (no `--json`) prints rich tables on stdout and uses the same exit codes.
 
 ## `account list`, `account remove`, `export-session`, `import-session`
