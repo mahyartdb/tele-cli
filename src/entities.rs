@@ -523,7 +523,7 @@ fn parse_msg_id(segment: &str) -> Option<i32> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Target {
+pub(crate) enum Target {
     Phone(String),
     Me,
     Link(String),
@@ -599,7 +599,10 @@ fn classify_target(raw: &str) -> Target {
 /// `tg://` links were falling through to username parsing and resolving as
 /// the username "tg:". Any `tg://` string is handled here: the two real
 /// forms map to their targets, everything else is refused offline.
-fn classify_tg_scheme(raw: &str) -> Option<Target> {
+///
+/// `None` means the input is not a `tg://` link at all; `Some(Target::Invalid)`
+/// is a `tg://` link of an unsupported shape.
+pub(crate) fn classify_tg_scheme(raw: &str) -> Option<Target> {
     let (scheme, rest) = raw.split_once(':')?;
     if !scheme.eq_ignore_ascii_case("tg") || !rest.starts_with("//") {
         return None;
@@ -837,15 +840,37 @@ fn imported_user_id(imported: &[tl::enums::ImportedContact], client_id: i64) -> 
     })
 }
 
-pub fn is_channel(peer: &grammers_client::peer::Peer) -> bool {
+/// What a resolved peer is, in this project's vocabulary. grammers folds
+/// supergroups into `Peer::Group`, so the four-way distinction is derived
+/// here once instead of at every call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatKind {
+    User,
+    BasicGroup,
+    Supergroup,
+    Broadcast,
+}
+
+/// grammers enforces the split by panicking in `from_raw`: `Peer::Group`
+/// never holds a broadcast and `Peer::Channel` never holds a megagroup. The
+/// raw `broadcast` flag is therefore only consulted inside `Peer::Group`,
+/// where a channel-class chat can only be a supergroup.
+pub fn chat_kind(peer: &grammers_client::peer::Peer) -> ChatKind {
     match peer {
-        grammers_client::peer::Peer::Channel(_) => true,
-        grammers_client::peer::Peer::Group(group) => matches!(
-            &group.raw,
-            tl::enums::Chat::Channel(_) | tl::enums::Chat::ChannelForbidden(_)
-        ),
-        grammers_client::peer::Peer::User(_) => false,
+        grammers_client::peer::Peer::User(_) => ChatKind::User,
+        grammers_client::peer::Peer::Channel(_) => ChatKind::Broadcast,
+        grammers_client::peer::Peer::Group(group) => match &group.raw {
+            tl::enums::Chat::Channel(_) | tl::enums::Chat::ChannelForbidden(_) => {
+                ChatKind::Supergroup
+            }
+            _ => ChatKind::BasicGroup,
+        },
     }
+}
+
+#[cfg(test)]
+pub fn is_channel(peer: &grammers_client::peer::Peer) -> bool {
+    matches!(chat_kind(peer), ChatKind::Supergroup | ChatKind::Broadcast)
 }
 
 pub async fn cache_chat<S: Session>(session: &S, chat: &tl::enums::Chat) -> Result<(), S::Error> {
@@ -930,6 +955,163 @@ mod tests {
             msg.contains(crate::error::PEER_UNKNOWN_HINT),
             "hint missing: {msg}"
         );
+    }
+
+    fn offline_client() -> grammers_client::Client {
+        let session = std::sync::Arc::new(grammers_session::storages::MemorySession::default());
+        let pool = grammers_client::sender::SenderPool::new(session, 12345);
+        grammers_client::Client::new(pool.handle)
+    }
+
+    fn raw_channel(broadcast: bool, megagroup: bool) -> tl::types::Channel {
+        tl::types::Channel {
+            creator: false,
+            left: false,
+            broadcast,
+            verified: false,
+            megagroup,
+            restricted: false,
+            signatures: false,
+            min: false,
+            scam: false,
+            has_link: false,
+            has_geo: false,
+            slowmode_enabled: false,
+            call_active: false,
+            call_not_empty: false,
+            fake: false,
+            gigagroup: false,
+            noforwards: false,
+            join_to_send: false,
+            join_request: false,
+            forum: false,
+            stories_hidden: false,
+            stories_hidden_min: false,
+            stories_unavailable: false,
+            signature_profiles: false,
+            autotranslation: false,
+            broadcast_messages_allowed: false,
+            monoforum: false,
+            forum_tabs: false,
+            id: 4242,
+            access_hash: Some(7),
+            title: "t".to_string(),
+            username: None,
+            photo: tl::enums::ChatPhoto::Empty,
+            date: 0,
+            restriction_reason: None,
+            admin_rights: None,
+            banned_rights: None,
+            default_banned_rights: None,
+            participants_count: None,
+            usernames: None,
+            stories_max_id: None,
+            color: None,
+            profile_color: None,
+            emoji_status: None,
+            level: None,
+            subscription_until_date: None,
+            bot_verification_icon: None,
+            send_paid_messages_stars: None,
+            linked_monoforum_id: None,
+        }
+    }
+
+    fn forbidden_channel(broadcast: bool, megagroup: bool) -> tl::types::ChannelForbidden {
+        tl::types::ChannelForbidden {
+            broadcast,
+            megagroup,
+            monoforum: false,
+            id: 4242,
+            access_hash: 7,
+            title: "t".to_string(),
+            until_date: None,
+        }
+    }
+
+    fn peer_of(chat: tl::enums::Chat) -> grammers_client::peer::Peer {
+        grammers_client::peer::Peer::from_raw(&offline_client(), chat)
+    }
+
+    #[test]
+    fn chat_kind_classifies_user() {
+        let user = grammers_client::peer::Peer::User(grammers_client::peer::User::from_raw(
+            &offline_client(),
+            tl::enums::User::Empty(tl::types::UserEmpty { id: 5 }),
+        ));
+        assert_eq!(chat_kind(&user), ChatKind::User);
+    }
+
+    #[test]
+    fn chat_kind_classifies_basic_group() {
+        let chat = tl::enums::Chat::Chat(tl::types::Chat {
+            creator: true,
+            left: false,
+            deactivated: false,
+            call_active: false,
+            call_not_empty: false,
+            noforwards: false,
+            id: 123,
+            title: "g".to_string(),
+            photo: tl::enums::ChatPhoto::Empty,
+            participants_count: 1,
+            date: 0,
+            version: 1,
+            migrated_to: None,
+            admin_rights: None,
+            default_banned_rights: None,
+        });
+        assert_eq!(chat_kind(&peer_of(chat)), ChatKind::BasicGroup);
+    }
+
+    #[test]
+    fn chat_kind_classifies_forbidden_basic_group_as_basic_group() {
+        let chat = tl::enums::Chat::Forbidden(tl::types::ChatForbidden {
+            id: 123,
+            title: "g".to_string(),
+        });
+        assert_eq!(chat_kind(&peer_of(chat)), ChatKind::BasicGroup);
+    }
+
+    #[test]
+    fn chat_kind_classifies_supergroup() {
+        let chat = tl::enums::Chat::Channel(raw_channel(false, true));
+        assert_eq!(chat_kind(&peer_of(chat)), ChatKind::Supergroup);
+    }
+
+    #[test]
+    fn chat_kind_classifies_forbidden_supergroup() {
+        let chat = tl::enums::Chat::ChannelForbidden(forbidden_channel(false, true));
+        assert_eq!(chat_kind(&peer_of(chat)), ChatKind::Supergroup);
+    }
+
+    #[test]
+    fn chat_kind_classifies_broadcast_channel() {
+        let chat = tl::enums::Chat::Channel(raw_channel(true, false));
+        assert_eq!(chat_kind(&peer_of(chat)), ChatKind::Broadcast);
+    }
+
+    #[test]
+    fn chat_kind_classifies_forbidden_broadcast_channel() {
+        let chat = tl::enums::Chat::ChannelForbidden(forbidden_channel(true, false));
+        assert_eq!(chat_kind(&peer_of(chat)), ChatKind::Broadcast);
+    }
+
+    #[test]
+    fn chat_kind_and_is_channel_stay_in_lockstep() {
+        for chat in [
+            tl::enums::Chat::Channel(raw_channel(false, true)),
+            tl::enums::Chat::ChannelForbidden(forbidden_channel(false, true)),
+            tl::enums::Chat::Channel(raw_channel(true, false)),
+            tl::enums::Chat::ChannelForbidden(forbidden_channel(true, false)),
+        ] {
+            let peer = peer_of(chat);
+            assert_eq!(
+                is_channel(&peer),
+                matches!(chat_kind(&peer), ChatKind::Supergroup | ChatKind::Broadcast),
+                "{peer:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -300,15 +300,10 @@ async fn fetch_poll(
         .into_iter()
         .flatten()
         .next()
-        .ok_or_else(|| TeleError::Invocation(format!("message {id} not found"), None))?;
+        .ok_or_else(|| TeleError::Domain(format!("message {id} not found")))?;
     let poll = match msg.media() {
         Some(grammers_client::media::Media::Poll(poll)) => poll,
-        _ => {
-            return Err(TeleError::Invocation(
-                format!("message {id} has no poll"),
-                None,
-            ))
-        }
+        _ => return Err(TeleError::Domain(format!("message {id} has no poll"))),
     };
     Ok((chat, poll))
 }

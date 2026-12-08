@@ -1007,6 +1007,9 @@ mod tests {
         assert!(!resolution_is_not_found(&TeleError::Usage(
             "invalid target".to_string()
         )));
+        assert!(!resolution_is_not_found(&TeleError::Domain(
+            "message 7 not found".to_string()
+        )));
     }
 
     #[test]

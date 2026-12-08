@@ -5,30 +5,15 @@ use crate::error::{TeleError, TeleResult};
 
 fn canonical_target<'a>(s: &'a str, flag: &str) -> TeleResult<Cow<'a, str>> {
     let t = s.trim();
-    let lower = t.to_ascii_lowercase();
-    if lower.starts_with("tg://") {
-        let (raw_path, query) = t.split_once('?').unwrap_or((t, ""));
-        let path = raw_path.to_ascii_lowercase();
-        let path = path.strip_prefix("tg://").unwrap_or_default();
-        let param = |wanted: &str| {
-            query.split('&').find_map(|pair| {
-                let (name, val) = pair.split_once('=')?;
-                name.eq_ignore_ascii_case(wanted).then_some(val)
-            })
-        };
-        let mapped = match path {
-            "user" => param("id")
-                .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-                .filter(|id| id.parse::<i64>().is_ok_and(|n| n != 0)),
-            "resolve" => param("domain").filter(|domain| !domain.is_empty()),
-            _ => None,
-        };
-        return match mapped {
-            Some(mapped) => Ok(Cow::Owned(mapped.to_string())),
-            None => Err(TeleError::Usage(format!(
+    match crate::entities::classify_tg_scheme(t) {
+        Some(crate::entities::Target::Invalid) => {
+            return Err(TeleError::Usage(format!(
                 "--{flag} \"{t}\" is not a supported tg:// link; use tg://user?id=<id> or tg://resolve?domain=<username>"
-            ))),
-        };
+            )));
+        }
+        Some(crate::entities::Target::Numeric(id)) => return Ok(Cow::Owned(id.to_string())),
+        Some(crate::entities::Target::Link(username)) => return Ok(Cow::Owned(username)),
+        _ => {}
     }
     let is_bare_me = matches!(
         crate::entities::parse_target(t),
@@ -154,6 +139,61 @@ mod tests {
     fn tg_resolve_link_maps_to_username() {
         let t = ChatTarget::parse_flag("tg://resolve?domain=durov", "chat").unwrap();
         assert_eq!(t.as_str(), "durov");
+    }
+
+    #[test]
+    fn tg_scheme_parsers_agree_on_every_input() {
+        for raw in [
+            "tg://user?id=12345",
+            "tg://user?id=0",
+            "tg://user?id=",
+            "tg://user?id=abc",
+            "tg://user?id=-1",
+            "tg://user",
+            "tg://user?id=9223372036854775807",
+            "tg://user?id=9223372036854775808",
+            "tg://resolve?domain=durov",
+            "tg://resolve?domain=",
+            "tg://resolve",
+            "tg://topic?id=1",
+            "tg://",
+            "tg://USER?ID=42",
+            "tg://user?ID=42",
+            "tg://user?id=042",
+            "tg://user?id=007",
+            "TG://USER?ID=00042",
+            "tg:x",
+        ] {
+            let via_chat_target = ChatTarget::parse_flag(raw, "chat").map(|t| t.into_string());
+            let via_entities = crate::entities::parse_target(raw).and_then(|t| {
+                if t.msg_id.is_some() {
+                    Err(TeleError::Usage("deep link".to_string()))
+                } else {
+                    Ok(t.peer_ref)
+                }
+            });
+            assert_eq!(
+                via_chat_target.as_ref().ok(),
+                via_entities.as_ref().ok(),
+                "{raw}: chat_target={via_chat_target:?} entities={via_entities:?}"
+            );
+        }
+        for (raw, canonical) in [
+            ("tg://user?id=042", "42"),
+            ("tg://user?id=007", "7"),
+            ("TG://USER?ID=00042", "42"),
+        ] {
+            assert_eq!(
+                ChatTarget::parse_flag(raw, "chat").unwrap().as_str(),
+                canonical,
+                "{raw}"
+            );
+            assert_eq!(
+                crate::entities::parse_target(raw).unwrap().peer_ref,
+                canonical,
+                "{raw}"
+            );
+        }
     }
 
     #[test]

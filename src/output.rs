@@ -257,6 +257,15 @@ pub fn apply_output_fields(
     Ok(value.clone())
 }
 
+/// Marks an outcome whose operation completed for fewer items than requested.
+pub(crate) fn mark_partial(data: &mut serde_json::Value) {
+    data["partial"] = serde_json::json!(true);
+}
+
+pub(crate) fn is_partial(data: &serde_json::Value) -> bool {
+    data.get("partial").and_then(|p| p.as_bool()) == Some(true)
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Envelope {
     pub ok: bool,
@@ -575,6 +584,29 @@ mod tests {
     fn envelope_command_field() {
         let env = Envelope::new(vec![], false, "msg send");
         assert_eq!(env.command.as_deref(), Some("msg send"));
+    }
+
+    #[test]
+    fn is_partial_accepts_only_json_true() {
+        assert!(is_partial(&serde_json::json!({"partial": true})));
+        for not_partial in [
+            serde_json::json!({"partial": "true"}),
+            serde_json::json!({"partial": 1}),
+            serde_json::json!({"partial": false}),
+            serde_json::json!({}),
+        ] {
+            assert!(!is_partial(&not_partial), "{not_partial}");
+        }
+    }
+
+    #[test]
+    fn mark_partial_sets_only_the_partial_key() {
+        let mut data = serde_json::json!({"requested": 3, "deleted": 1});
+        mark_partial(&mut data);
+        assert_eq!(
+            data,
+            serde_json::json!({"requested": 3, "deleted": 1, "partial": true})
+        );
     }
 
     #[test]

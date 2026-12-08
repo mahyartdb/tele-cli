@@ -354,11 +354,11 @@ pub fn finish(flags: &GlobalFlags, envelope: &crate::output::Envelope) -> TeleRe
 pub fn envelope_exit_code(envelope: &crate::output::Envelope) -> i32 {
     use crate::error::*;
     if envelope.ok {
-        let partial = envelope.accounts.iter().any(|a| {
-            a.data
-                .as_ref()
-                .is_some_and(|d| d.get("partial").and_then(|p| p.as_bool()) == Some(true))
-        });
+        let partial = envelope
+            .accounts
+            .iter()
+            .filter_map(|a| a.data.as_ref())
+            .any(crate::output::is_partial);
         return if partial { EXIT_PARTIAL } else { EXIT_OK };
     }
     let ok_count = envelope.accounts.iter().filter(|a| a.ok).count();

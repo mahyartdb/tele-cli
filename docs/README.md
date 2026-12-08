@@ -16,6 +16,7 @@ Every document in this folder, grouped by what you need it for. The repo root ho
 |---|---|
 | [cli-contract.md](cli-contract.md) | The public machine API: JSON envelopes, exit codes, MCP tool table |
 | [architecture.md](architecture.md) | Codebase structure and data flow |
+| [glossary.md](glossary.md) | Domain vocabulary: what account, peer, chat, outcome, and partial mean |
 
 `cli-contract.md` is binding. `--json` and JSONL shapes change only additively; anything else is a bug.
 

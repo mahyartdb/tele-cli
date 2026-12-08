@@ -164,13 +164,13 @@ pub(crate) async fn download_core(
         .into_iter()
         .flatten()
         .next()
-        .ok_or_else(|| TeleError::Invocation(format!("message {id} not found"), None))?;
+        .ok_or_else(|| TeleError::Domain(format!("message {id} not found")))?;
     let name = download_name(&msg);
     super::validate::validate_download_dir(&out_dir)?;
     if params.album {
-        let grouped_id = msg.grouped_id().ok_or_else(|| {
-            TeleError::Invocation(format!("message {id} is not part of an album"), None)
-        })?;
+        let grouped_id = msg
+            .grouped_id()
+            .ok_or_else(|| TeleError::Domain(format!("message {id} is not part of an album")))?;
         ensure_download_dir(&out_dir).await?;
         return download_album_core(shares, chat_ref, id, grouped_id, &params).await;
     }
@@ -186,10 +186,7 @@ pub(crate) async fn download_core(
     .await
     .map_err(|e| TeleError::Other(e.to_string()))?;
     if msg.media().is_none() {
-        return Err(TeleError::Invocation(
-            "message has no media".to_string(),
-            None,
-        ));
+        return Err(TeleError::Domain("message has no media".to_string()));
     }
     let temp = download_temp_path(&path);
     stream_media_to_file(shares, &msg, &temp, chunk_size_kb).await?;
@@ -229,7 +226,7 @@ async fn stream_media_to_file(
         Some(kb) => {
             let media = msg
                 .media()
-                .ok_or_else(|| TeleError::Invocation("message has no media".to_string(), None))?;
+                .ok_or_else(|| TeleError::Domain("message has no media".to_string()))?;
             let file = tokio::task::spawn_blocking({
                 let temp = temp.to_path_buf();
                 move || create_download_temp(&temp)
@@ -285,10 +282,7 @@ async fn stream_media_to_file(
             };
             if !ok {
                 let _ = std::fs::remove_dir_all(&dir);
-                return Err(TeleError::Invocation(
-                    "message has no media".to_string(),
-                    None,
-                ));
+                return Err(TeleError::Domain("message has no media".to_string()));
             }
             let moved = std::fs::rename(&inner, temp);
             let _ = std::fs::remove_dir_all(&dir);

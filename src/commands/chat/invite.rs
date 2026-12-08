@@ -140,8 +140,8 @@ pub(crate) async fn invite(args: InviteArgs, flags: &GlobalFlags) -> TeleResult<
                     let user_input = entities::input_user(&user_peer)
                         .await
                         .map_err(tele_invocation)?;
-                    match &chat {
-                        grammers_client::peer::Peer::Channel(_) => {
+                    match entities::chat_kind(&chat) {
+                        entities::ChatKind::Broadcast | entities::ChatKind::Supergroup => {
                             let channel = entities::input_channel(&chat)
                                 .await
                                 .map_err(tele_invocation)?;
@@ -154,20 +154,7 @@ pub(crate) async fn invite(args: InviteArgs, flags: &GlobalFlags) -> TeleResult<
                                 .await
                                 .map_err(tele_invocation)?;
                         }
-                        grammers_client::peer::Peer::Group(_) if entities::is_channel(&chat) => {
-                            let channel = entities::input_channel(&chat)
-                                .await
-                                .map_err(tele_invocation)?;
-                            guard
-                                .client
-                                .invoke(&tl::functions::channels::InviteToChannel {
-                                    channel,
-                                    users: vec![user_input],
-                                })
-                                .await
-                                .map_err(tele_invocation)?;
-                        }
-                        grammers_client::peer::Peer::Group(_) => {
+                        entities::ChatKind::BasicGroup => {
                             guard
                                 .client
                                 .invoke(&tl::functions::messages::AddChatUser {
@@ -178,7 +165,7 @@ pub(crate) async fn invite(args: InviteArgs, flags: &GlobalFlags) -> TeleResult<
                                 .await
                                 .map_err(tele_invocation)?;
                         }
-                        grammers_client::peer::Peer::User(_) => {
+                        entities::ChatKind::User => {
                             return Err(TeleError::Usage(
                                 "cannot invite into a private chat".to_string(),
                             ));

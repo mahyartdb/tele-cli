@@ -124,8 +124,8 @@ pub(crate) async fn settings(args: SettingsArgs, flags: &GlobalFlags) -> TeleRes
             let chat =
                 entities::resolve_peer(&guard.client, guard.session.as_ref(), &target).await?;
             ensure_chat_peer(&chat, "settings")?;
-            let is_basic_group = matches!(&chat, grammers_client::peer::Peer::Group(_))
-                && !entities::is_channel(&chat);
+            let is_basic_group =
+                entities::chat_kind(&chat) == entities::ChatKind::BasicGroup;
             if is_basic_group {
                 return Err(TeleError::Usage(
                     "chat settings are not supported for basic groups; these toggles apply to channels and supergroups only".to_string(),
@@ -333,7 +333,7 @@ pub(crate) async fn fetch_full_chat_info(
     client: &grammers_client::Client,
     chat: &grammers_client::peer::Peer,
 ) -> TeleResult<tl::enums::messages::ChatFull> {
-    if matches!(chat, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(chat) {
+    if entities::chat_kind(chat) == entities::ChatKind::BasicGroup {
         client
             .invoke(&tl::functions::messages::GetFullChat {
                 chat_id: chat.id().bare_id().unwrap_or_default(),
@@ -435,8 +435,7 @@ pub(crate) async fn edit_chat(args: EditArgs, flags: &GlobalFlags) -> TeleResult
             let chat =
                 entities::resolve_peer(&guard.client, guard.session.as_ref(), &target).await?;
             ensure_chat_peer(&chat, "chat edit")?;
-            let is_basic_group = matches!(&chat, grammers_client::peer::Peer::Group(_))
-                && !entities::is_channel(&chat);
+            let is_basic_group = entities::chat_kind(&chat) == entities::ChatKind::BasicGroup;
             let mut applied = Vec::new();
             if let Some(new_title) = &title {
                 applied.push("title");

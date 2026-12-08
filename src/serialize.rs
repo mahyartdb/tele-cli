@@ -105,7 +105,10 @@ pub fn peer_kind(peer: &Peer) -> &'static str {
 }
 
 pub fn message_permalink(chat: &Peer, msg_id: i32) -> Option<String> {
-    if !crate::entities::is_channel(chat) {
+    if !matches!(
+        crate::entities::chat_kind(chat),
+        crate::entities::ChatKind::Supergroup | crate::entities::ChatKind::Broadcast
+    ) {
         return None;
     }
     if let Some(username) = chat.username() {

@@ -17,6 +17,7 @@ pub enum TeleError {
     Config(String),
     Invocation(String, Option<u32>),
     Rpc(String, i32, String, Option<u32>),
+    Domain(String),
     TaskPanic(String),
     BrokenPipe,
     Timeout(String),
@@ -43,6 +44,7 @@ impl TeleError {
             | TeleError::Auth(m)
             | TeleError::Config(m)
             | TeleError::Invocation(m, _)
+            | TeleError::Domain(m)
             | TeleError::Rpc(m, ..)
             | TeleError::TaskPanic(m)
             | TeleError::Timeout(m)
@@ -58,6 +60,7 @@ impl TeleError {
             TeleError::Auth(_) => "AuthError",
             TeleError::Config(_) => "ConfigError",
             TeleError::Invocation(..) => "InvocationError",
+            TeleError::Domain(_) => "InvocationError",
             TeleError::Rpc(..) => "InvocationError",
             TeleError::TaskPanic(_) => "TaskPanicError",
             TeleError::Timeout(_) => "Timeout",
@@ -805,6 +808,26 @@ mod tests {
     #[test]
     fn aggregate_exit_code_empty_failed_is_ok() {
         assert_eq!(aggregate_exit_code(0, &[]), EXIT_OK);
+    }
+
+    #[test]
+    fn domain_error_shares_the_invocation_wire_shape() {
+        let err = TeleError::Domain("message 7 not found".to_string());
+        assert_eq!(err.exit_code(), EXIT_ALL_FAILED);
+        assert_eq!(err.message(), "message 7 not found");
+        let v = err.as_json();
+        assert_eq!(v["type"], "InvocationError");
+        assert_eq!(v["message"], "message 7 not found");
+        for key in ["code", "name", "seconds"] {
+            assert!(v.get(key).is_none(), "{key} must be absent: {v}");
+        }
+    }
+
+    #[test]
+    fn domain_error_is_scrubbed_like_every_variant() {
+        let err = TeleError::Domain("message from +15551234567 not found".to_string());
+        assert!(!err.message().contains("15551234567"), "{}", err.message());
+        assert!(err.message().contains("[REDACTED]"), "{}", err.message());
     }
 
     #[test]

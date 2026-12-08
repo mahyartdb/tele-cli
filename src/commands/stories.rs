@@ -1259,7 +1259,7 @@ fn views_summary(requested: &[i32], views: &[tl::enums::StoryViews]) -> serde_js
         .collect();
     let mut payload = serde_json::json!({"views": rows});
     if views.len() != requested.len() {
-        payload["partial"] = serde_json::json!(true);
+        output::mark_partial(&mut payload);
     }
     payload
 }
@@ -1865,7 +1865,7 @@ pub(crate) async fn delete_core(
         "deleted_ids": deleted,
     });
     if partial {
-        row["partial"] = serde_json::json!(true);
+        output::mark_partial(&mut row);
     }
     Ok(row)
 }
@@ -1940,7 +1940,7 @@ pub(crate) async fn toggle_core(
         "updated_ids": updated,
     });
     if partial {
-        row["partial"] = serde_json::json!(true);
+        output::mark_partial(&mut row);
     }
     Ok(row)
 }

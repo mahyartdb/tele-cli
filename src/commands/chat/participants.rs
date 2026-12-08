@@ -107,9 +107,7 @@ pub(crate) async fn participants(args: ParticipantsArgs, flags: &GlobalFlags) ->
             ensure_chat_peer(&chat, "participants")?;
             let chat_ref = entities::peer_ref(&chat).await.map_err(tele_invocation)?;
             let mut rows = Vec::new();
-            if matches!(&chat, grammers_client::peer::Peer::Group(_))
-                && !entities::is_channel(&chat)
-            {
+            if entities::chat_kind(&chat) == entities::ChatKind::BasicGroup {
                 if role.is_some() || search.is_some() {
                     return Err(TeleError::Usage(
                         "--role/--search filters require a channel or supergroup; basic groups list all members".to_string(),
@@ -245,8 +243,7 @@ pub(crate) fn reject_restriction_on_basic(
     peer: &grammers_client::peer::Peer,
     rights_entries: &[(String, bool)],
 ) -> TeleResult<()> {
-    let is_basic =
-        matches!(peer, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(peer);
+    let is_basic = entities::chat_kind(peer) == entities::ChatKind::BasicGroup;
     let unsupported = rights_entries
         .iter()
         .any(|(right, _)| right != "view_messages");
@@ -421,10 +418,7 @@ pub(crate) fn reject_duration_on_basic(
     peer: &grammers_client::peer::Peer,
     until_secs: Option<u32>,
 ) -> TeleResult<()> {
-    if until_secs.is_some()
-        && matches!(peer, grammers_client::peer::Peer::Group(_))
-        && !entities::is_channel(peer)
-    {
+    if until_secs.is_some() && entities::chat_kind(peer) == entities::ChatKind::BasicGroup {
         return Err(TeleError::Usage(
             "--duration is not supported on basic groups: Telegram timed bans apply to channels and supergroups only".to_string(),
         ));
@@ -436,10 +430,7 @@ pub(crate) fn reject_admin_subset_on_basic(
     peer: &grammers_client::peer::Peer,
     promote_with_subset: bool,
 ) -> TeleResult<()> {
-    if promote_with_subset
-        && matches!(peer, grammers_client::peer::Peer::Group(_))
-        && !entities::is_channel(peer)
-    {
+    if promote_with_subset && entities::chat_kind(peer) == entities::ChatKind::BasicGroup {
         return Err(TeleError::Usage(
             "--rights/--preset are not supported on basic groups: basic groups only support full admin, so re-run without them".to_string(),
         ));
@@ -521,7 +512,10 @@ pub(crate) async fn kick(args: KickArgs, flags: &GlobalFlags) -> TeleResult<i32>
                 // On a channel or supergroup grammers' kick is two RPCs: a
                 // 60 s timed ban, then a bare unban that replaces the
                 // participant's other restrictions with the chat defaults.
-                let is_channel = entities::is_channel(&chat);
+                let is_channel = !matches!(
+                    entities::chat_kind(&chat),
+                    entities::ChatKind::BasicGroup
+                );
                 if is_channel {
                     guard.rate_limiter.acquire().await;
                 }
@@ -990,8 +984,7 @@ pub(crate) async fn admin(args: AdminArgs, flags: &GlobalFlags) -> TeleResult<i3
             ensure_chat_peer(&chat, "chat")?;
             let user_peer =
                 entities::resolve_peer(&guard.client, guard.session.as_ref(), &user).await?;
-            let basic_group = matches!(&chat, grammers_client::peer::Peer::Group(_))
-                && !entities::is_channel(&chat);
+            let basic_group = entities::chat_kind(&chat) == entities::ChatKind::BasicGroup;
             reject_admin_title_on_basic(basic_group, title.is_some())?;
             match admin_route(&rights, basic_group) {
                 AdminRoute::RefuseBasicGroup => {
@@ -1172,7 +1165,7 @@ pub(crate) async fn permissions_core(
         "chat": params.chat,
         "user": params.user,
     });
-    if entities::is_channel(&chat) {
+    if !matches!(entities::chat_kind(&chat), entities::ChatKind::BasicGroup) {
         let chat_ref = entities::peer_ref(&chat).await.map_err(tele_invocation)?;
         let participant = entities::input_peer(&user_peer)
             .await

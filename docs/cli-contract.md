@@ -580,7 +580,7 @@ Error taxonomy on the serve wire:
 | `ServeError` | Framing or params problem: bad `id`/`op`/`params` shape, duplicate request id, stdin frame over the 1 MiB cap, unknown field, wrong param type, non-empty params where none are allowed | `param` (offending field name, when identified) |
 | `UsageError` | Command-level validation failed (identical rules and wording to the CLI flags) | — |
 | `AuthError` | Session invalid or logged out; fatal to the connection | — |
-| `InvocationError` | Telegram RPC or transport failure | `code`, `name` (RPC-backed); `seconds` (wait value for RPC 420: `FLOOD_WAIT`, `SLOWMODE_WAIT`, …) |
+| `InvocationError` | Telegram RPC or transport failure, or an item the command needed that Telegram did not return (no such message, no media on it) | `code`, `name` (RPC-backed); `seconds` (wait value for RPC 420: `FLOOD_WAIT`, `SLOWMODE_WAIT`, …) |
 | `Timeout` | Op exceeded its lane timeout; message names the op and the limit | `may_have_executed` (bool; true when the op may have partially executed before the timeout) |
 | `ConfirmRequired` | Destructive op submitted without `"confirm":true` | `would` (the dry-run preview payload) |
 | `NotImplemented` | Unknown op | message lists all supported ops |
@@ -914,7 +914,7 @@ Envelope `type` strings inside `isError:true` text reuse the serve taxonomy:
 | `ServeError` | params failed deserialization/validation (`deny_unknown_fields`: typo'd, missing, wrong-typed keys) | `param` (offending field when identified) |
 | `UsageError` | command-level validation failed (identical rules and wording to the CLI flags) | — |
 | `AuthError` | session invalid or logged out; restart the server after re-login | — |
-| `InvocationError` | Telegram RPC or transport failure | `code`, `name`; `seconds` on RPC 420 waits (`FLOOD_WAIT`, `SLOWMODE_WAIT`, …) |
+| `InvocationError` | Telegram RPC or transport failure, or an item the command needed that Telegram did not return (no such message, no media on it) | `code`, `name`; `seconds` on RPC 420 waits (`FLOOD_WAIT`, `SLOWMODE_WAIT`, …) |
 | `ConfigError`, `TaskPanicError`, `Error` | rare kinds from the shared error model | — |
 
 Self-correction loop: fix params per `ServeError.param`, add

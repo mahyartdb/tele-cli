@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- Internal error-model cleanup, no behaviour or wire change: `TeleError::Domain` now carries the "item not in Telegram's answer" failures (message not found, no media, no poll, closed poll, no reply markup, no custom emoji) that were hand-built as `Invocation` errors. `Domain` serializes to the same `InvocationError` type and exit 3; the `Telegram RPC or transport failure` contract wording now also names this case. Transport failures (auth-key invalid, dropped requests, flood waits) stay `Invocation`.
+
 ### Added
 
 - A documentation site, published by GitHub Pages at `https://mahyartdb.github.io/tele-cli/`: a landing page (install, the terminal demo, the JSON contract, MCP, FAQ) plus every document in `docs/` rendered to HTML by `docs-site/build-docs.cjs` at deploy time, so the site can never drift from the markdown source. `.github/workflows/pages.yml` builds and deploys it on push to `main` when docs change.

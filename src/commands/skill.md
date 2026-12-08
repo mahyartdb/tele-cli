@@ -118,7 +118,7 @@ One-shot `--json` (or `--jsonl`) writes exactly one envelope to stdout:
 - `--dry-run` sets `dry_run: true` and adds a `would` preview. No network call.
 - `listen` emits one JSON object per event. `serve` emits JSONL frames; `mcp` speaks MCP JSON-RPC over stdio.
 
-Error `type` values: `UsageError`, `AuthError`, `ConfigError`, `InvocationError` (Telegram RPC; match `code`/`name`, not `message`), `Timeout`, `Interrupted`; rare: `TaskPanicError`, `Error`. Serve/MCP add `ParseError`, `ServeError`, `ConfirmRequired`, `NotImplemented`, `VersionMismatch`, `StreamDown`, `QueueFull`.
+Error `type` values: `UsageError`, `AuthError`, `ConfigError`, `InvocationError` (Telegram RPC; match `code`/`name`, not `message` — the same type also covers an item the command needed that Telegram did not return), `Timeout`, `Interrupted`; rare: `TaskPanicError`, `Error`. Serve/MCP add `ParseError`, `ServeError`, `ConfirmRequired`, `NotImplemented`, `VersionMismatch`, `StreamDown`, `QueueFull`.
 
 | code | meaning |
 |---|---|

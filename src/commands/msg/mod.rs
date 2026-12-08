@@ -309,7 +309,7 @@ fn delete_report(requested: usize, deleted: usize) -> (serde_json::Value, bool) 
     let partial = requested > 0 && deleted < requested;
     let mut value = serde_json::json!({"requested": requested, "deleted": deleted});
     if partial {
-        value["partial"] = serde_json::json!(true);
+        output::mark_partial(&mut value);
     }
     (value, partial)
 }
@@ -738,7 +738,7 @@ fn forward_report(
     }
     let partial = requested > 0 && forwarded.len() < requested;
     if partial {
-        value["partial"] = serde_json::json!(true);
+        output::mark_partial(&mut value);
     }
     let should_warn = requested > 0 && forwarded.is_empty();
     (value, should_warn)
@@ -1277,10 +1277,7 @@ pub(crate) async fn get_watch_core(
         .map(|a| a.is_empty())
         .unwrap_or(true)
     {
-        return Err(TeleError::Invocation(
-            format!("message {target} not found"),
-            None,
-        ));
+        return Err(TeleError::Domain(format!("message {target} not found")));
     }
     let chat =
         entities::resolve_peer(&shares.client, shares.session.as_ref(), &params.chat).await?;
@@ -1704,21 +1701,13 @@ pub(crate) async fn vote_core(
         .into_iter()
         .flatten()
         .next()
-        .ok_or_else(|| TeleError::Invocation(format!("message {id} not found"), None))?;
+        .ok_or_else(|| TeleError::Domain(format!("message {id} not found")))?;
     let poll = match msg.media() {
         Some(grammers_client::media::Media::Poll(poll)) => poll,
-        _ => {
-            return Err(TeleError::Invocation(
-                format!("message {id} has no poll"),
-                None,
-            ))
-        }
+        _ => return Err(TeleError::Domain(format!("message {id} has no poll"))),
     };
     if poll.closed() {
-        return Err(TeleError::Invocation(
-            format!("poll in message {id} is closed"),
-            None,
-        ));
+        return Err(TeleError::Domain(format!("poll in message {id} is closed")));
     }
     let answers = crate::serialize::poll_answers(&poll);
     let options = resolve_vote_options(&answers, &option_indexes)?;
@@ -2518,10 +2507,10 @@ pub(crate) async fn click_core(
         .into_iter()
         .flatten()
         .next()
-        .ok_or_else(|| TeleError::Invocation(format!("message {id} not found"), None))?;
+        .ok_or_else(|| TeleError::Domain(format!("message {id} not found")))?;
     let markup = msg
         .reply_markup()
-        .ok_or_else(|| TeleError::Invocation(format!("message {id} has no reply markup"), None))?;
+        .ok_or_else(|| TeleError::Domain(format!("message {id} has no reply markup")))?;
     let markup_json = crate::serialize::reply_markup_to_json(&markup);
     let located = locate_button(&markup_json, &selector)?;
     if let Some(copy_text) = located.copy_text {

@@ -1073,7 +1073,7 @@ pub(crate) fn reject_basic_group(
     peer: &grammers_client::peer::Peer,
     action: &str,
 ) -> TeleResult<()> {
-    if matches!(peer, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(peer) {
+    if entities::chat_kind(peer) == entities::ChatKind::BasicGroup {
         return Err(TeleError::Usage(format!(
             "{action} is not supported for basic groups; these stats apply to channels and supergroups only"
         )));
@@ -1872,8 +1872,8 @@ pub(crate) async fn chat_leave_core(
     shares.rate_limiter.acquire().await;
     let peer =
         entities::resolve_peer(&shares.client, shares.session.as_ref(), &params.chat).await?;
-    match &peer {
-        grammers_client::peer::Peer::Channel(_) => {
+    match entities::chat_kind(&peer) {
+        entities::ChatKind::Broadcast | entities::ChatKind::Supergroup => {
             let channel = entities::input_channel(&peer)
                 .await
                 .map_err(tele_invocation)?;
@@ -1883,17 +1883,7 @@ pub(crate) async fn chat_leave_core(
                 .await
                 .map_err(tele_invocation)?;
         }
-        grammers_client::peer::Peer::Group(_) if entities::is_channel(&peer) => {
-            let channel = entities::input_channel(&peer)
-                .await
-                .map_err(tele_invocation)?;
-            shares
-                .client
-                .invoke(&tl::functions::channels::LeaveChannel { channel })
-                .await
-                .map_err(tele_invocation)?;
-        }
-        grammers_client::peer::Peer::Group(_) => {
+        entities::ChatKind::BasicGroup => {
             let user_id: tl::enums::InputUser = tl::types::InputUserSelf {}.into();
             let chat_id = peer
                 .id()
@@ -1909,7 +1899,7 @@ pub(crate) async fn chat_leave_core(
                 .await
                 .map_err(tele_invocation)?;
         }
-        grammers_client::peer::Peer::User(_) => {
+        entities::ChatKind::User => {
             return Err(TeleError::Usage(
                 "cannot leave a private chat; use tele dialog delete".to_string(),
             ));
@@ -2054,8 +2044,7 @@ pub(crate) async fn chat_settings_core(
     let chat =
         entities::resolve_peer(&shares.client, shares.session.as_ref(), &params.chat).await?;
     ensure_chat_peer(&chat, "settings")?;
-    let is_basic_group =
-        matches!(&chat, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(&chat);
+    let is_basic_group = entities::chat_kind(&chat) == entities::ChatKind::BasicGroup;
     if is_basic_group {
         return Err(TeleError::Usage(
             "chat settings are not supported for basic groups; these toggles apply to channels and supergroups only".to_string(),
@@ -2172,8 +2161,7 @@ pub(crate) async fn chat_edit_core(
     let chat =
         entities::resolve_peer(&shares.client, shares.session.as_ref(), &params.chat).await?;
     ensure_chat_peer(&chat, "chat edit")?;
-    let is_basic_group =
-        matches!(&chat, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(&chat);
+    let is_basic_group = entities::chat_kind(&chat) == entities::ChatKind::BasicGroup;
     let mut applied = Vec::new();
     if let Some(new_title) = &params.title {
         applied.push("title");
@@ -2333,7 +2321,7 @@ pub(crate) async fn chat_kick_core(
         // On a channel or supergroup grammers' kick is two RPCs: a 60 s
         // timed ban, then a bare unban that replaces the participant's
         // other restrictions with the chat defaults (see the CLI twin).
-        let is_channel = entities::is_channel(&chat);
+        let is_channel = !matches!(entities::chat_kind(&chat), entities::ChatKind::BasicGroup);
         if is_channel {
             shares.rate_limiter.acquire().await;
         }
@@ -2426,8 +2414,7 @@ pub(crate) async fn chat_admin_core(
     ensure_chat_peer(&chat, "chat admin")?;
     let user_peer =
         entities::resolve_peer(&shares.client, shares.session.as_ref(), &params.user).await?;
-    let basic_group =
-        matches!(&chat, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(&chat);
+    let basic_group = entities::chat_kind(&chat) == entities::ChatKind::BasicGroup;
     reject_admin_title_on_basic(basic_group, params.title.is_some())?;
     match admin_route(&rights, basic_group) {
         AdminRoute::RefuseBasicGroup => {
@@ -2667,8 +2654,8 @@ pub(crate) async fn chat_invite_core(
             let user_input = entities::input_user(&user_peer)
                 .await
                 .map_err(tele_invocation)?;
-            match &chat {
-                grammers_client::peer::Peer::Channel(_) => {
+            match entities::chat_kind(&chat) {
+                entities::ChatKind::Broadcast | entities::ChatKind::Supergroup => {
                     let channel = entities::input_channel(&chat)
                         .await
                         .map_err(tele_invocation)?;
@@ -2681,20 +2668,7 @@ pub(crate) async fn chat_invite_core(
                         .await
                         .map_err(tele_invocation)?;
                 }
-                grammers_client::peer::Peer::Group(_) if entities::is_channel(&chat) => {
-                    let channel = entities::input_channel(&chat)
-                        .await
-                        .map_err(tele_invocation)?;
-                    shares
-                        .client
-                        .invoke(&tl::functions::channels::InviteToChannel {
-                            channel,
-                            users: vec![user_input],
-                        })
-                        .await
-                        .map_err(tele_invocation)?;
-                }
-                grammers_client::peer::Peer::Group(_) => {
+                entities::ChatKind::BasicGroup => {
                     shares
                         .client
                         .invoke(&tl::functions::messages::AddChatUser {
@@ -2705,7 +2679,7 @@ pub(crate) async fn chat_invite_core(
                         .await
                         .map_err(tele_invocation)?;
                 }
-                grammers_client::peer::Peer::User(_) => {
+                entities::ChatKind::User => {
                     return Err(TeleError::Usage(
                         "cannot invite into a private chat".to_string(),
                     ));
@@ -3006,7 +2980,7 @@ pub(crate) async fn chat_participants_core(
     ensure_chat_peer(&chat, "participants")?;
     let chat_ref = entities::peer_ref(&chat).await.map_err(tele_invocation)?;
     let mut rows = Vec::new();
-    if matches!(&chat, grammers_client::peer::Peer::Group(_)) && !entities::is_channel(&chat) {
+    if entities::chat_kind(&chat) == entities::ChatKind::BasicGroup {
         if role.is_some() || search.is_some() {
             return Err(TeleError::Usage(
                 "--role/--search filters require a channel or supergroup; basic groups list all members".to_string(),

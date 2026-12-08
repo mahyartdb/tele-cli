@@ -10,7 +10,7 @@ How the engineering skills should consume this repo's domain documentation when 
 - **`docs/decisions/`**: ADRs that touch the area being worked in (this repo uses `docs/decisions/`, not `docs/adr/`).
 - **`docs/security.md`**, **`docs/observability.md`**, **`docs/release.md`**: only the section relevant to the task.
 
-There is no `CONTEXT.md` or `CONTEXT-MAP.md` yet. If a needed concept has no settled term, proceed with repo vocabulary (`docs/capabilities.md` capability ids, CLI contract terms like envelope, fan-out, dry-run `would`) and note the gap for `/domain-modeling`.
+There is no `CONTEXT.md` or `CONTEXT-MAP.md`: this is a single-context repo. The settled vocabulary lives in [`docs/glossary.md`](../glossary.md); read it before naming a concept in an issue, a refactor proposal, or a test name. If a concept has no settled term there, proceed with repo vocabulary (`docs/capabilities.md` capability ids, CLI contract terms like envelope, fan-out, dry-run `would`) and add the term to the glossary once it is settled.
 
 ## File structure
 
@@ -32,7 +32,9 @@ Single-context repo:
 
 ## Use the glossary's vocabulary
 
-When output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `docs/capabilities.md` / `docs/cli-contract.md`. Do not drift to synonyms those docs explicitly avoid.
+The glossary is [`docs/glossary.md`](../glossary.md).
+
+When output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `docs/glossary.md`, `docs/capabilities.md` / `docs/cli-contract.md`. Do not drift to synonyms the glossary lists under `_Avoid_`.
 
 If the concept needed is not settled yet, that is a signal: either reconsider invented language or note it for `/domain-modeling`.
 

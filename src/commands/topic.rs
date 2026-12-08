@@ -627,12 +627,9 @@ fn first_custom_emoji_id(found: tl::enums::EmojiList, emoticon: &str) -> TeleRes
     match found {
         tl::enums::EmojiList::List(list) => {
             list.document_id.first().copied().ok_or_else(|| {
-                TeleError::Invocation(
-                    format!(
-                        "no custom emoji found for {emoticon:?}; pass a custom-emoji document id directly via --emoji"
-                    ),
-                    None,
-                )
+                TeleError::Domain(format!(
+                    "no custom emoji found for {emoticon:?}; pass a custom-emoji document id directly via --emoji"
+                ))
             })
         }
         tl::enums::EmojiList::NotModified => Err(TeleError::Invocation(
@@ -1765,7 +1762,7 @@ mod tests {
             document_id: Vec::new(),
         });
         let err = first_custom_emoji_id(list, "star").unwrap_err();
-        assert!(matches!(err, TeleError::Invocation(..)), "{err:?}");
+        assert!(matches!(err, TeleError::Domain(_)), "{err:?}");
         assert!(err.message().contains("no custom emoji found"), "{err}");
     }
 

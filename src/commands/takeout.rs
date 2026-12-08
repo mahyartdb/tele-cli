@@ -327,6 +327,7 @@ impl TeleError {
             TeleError::Invocation(m, seconds) => {
                 TeleError::Invocation(format!("{m}; {guidance}"), seconds)
             }
+            TeleError::Domain(m) => TeleError::Domain(format!("{m}; {guidance}")),
             TeleError::Rpc(m, code, name, seconds) => {
                 TeleError::Rpc(format!("{m}; {guidance}"), code, name, seconds)
             }
@@ -1551,6 +1552,24 @@ mod tests {
         assert_eq!(usage.as_json()["type"], "UsageError");
         assert_eq!(usage.exit_code(), 1);
         assert!(usage.message().contains("takeout export failed"));
+
+        let domain = export_failure(
+            &dir,
+            TeleError::Domain("message 7 has no media".to_string()),
+        );
+        assert!(
+            matches!(&domain, TeleError::Domain(_)),
+            "variant must survive guidance: {domain:?}"
+        );
+        assert_eq!(domain.as_json()["type"], "InvocationError");
+        assert_eq!(domain.exit_code(), 3);
+        assert!(
+            domain
+                .message()
+                .starts_with("message 7 has no media; takeout export failed"),
+            "msg: {}",
+            domain.message()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
