@@ -16,8 +16,10 @@ tele msg send --chat 123456789 --text "hello"
 
 ```bash
 tele msg send --chat me --file ./photo.jpg
-tele msg send --chat me --file ./doc.pdf --text "here's the document"
+tele msg send --chat me --file ./doc.pdf --caption "here's the document"
 ```
+
+A file takes `--caption`, not `--text`.
 
 ### Send an album (2-10 files)
 
@@ -28,9 +30,11 @@ tele msg send --chat me --file ./a.jpg --file ./b.jpg --file ./c.jpg
 ### Schedule a message
 
 ```bash
-tele msg send --chat @team --text "good morning" --schedule 1723500000
+tele msg send --chat @team --text "good morning" --schedule 1h
 tele msg send --chat @team --text "wake up" --schedule online
 ```
+
+`--schedule` takes a relative duration (`90s`, `30m`, `1h`, `7d`, `2w`), a Unix timestamp, or an RFC 3339 time, and must be in the future; `online` delivers when the recipient is online.
 
 ### Send with modifiers
 
@@ -366,7 +370,7 @@ tele raw --help
 # Call a method (every raw call needs the --allow-raw ack)
 tele raw contacts.Search --args '{"q":"alice","limit":10}' --allow-raw
 tele raw messages.GetAllDrafts --allow-raw
-tele raw users.GetUsers --args '{"id":[{"user_id":123456}]}' --allow-raw
+tele raw users.GetUsers --args '{"id":[123456]}' --allow-raw
 ```
 
 ## Multi-account
