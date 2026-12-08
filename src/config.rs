@@ -364,6 +364,13 @@ fn overlay_process_env(
     }
 }
 
+/// Where to put missing credentials. Names the file the loader reads, so
+/// an installed copy (which ships no .env.example) still tells the user
+/// where to write.
+fn missing_credentials_hint(env_path: &std::path::Path) -> String {
+    format!("(write it to {}, or run tele wizard)", env_path.display())
+}
+
 pub fn credentials() -> anyhow::Result<Credentials> {
     let path = app_data_dir_checked()?.join(".env");
     let stamp = FileStamp::of(&path);
@@ -386,12 +393,16 @@ pub fn credentials() -> anyhow::Result<Credentials> {
     }
     let mut env = load_env(&path);
     overlay_process_env(&mut env, std::env::vars_os());
+    let hint = missing_credentials_hint(&path);
+    if env.get("TELE_API_ID").is_none_or(|v| v.trim().is_empty()) {
+        return Err(anyhow::anyhow!("{} {hint}", crate::error::API_ID_MISSING));
+    }
     let api_id = parse_api_id(&env)?;
     let api_hash = env
         .get("TELE_API_HASH")
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("{} (see .env.example)", crate::error::API_HASH_MISSING))?;
+        .ok_or_else(|| anyhow::anyhow!("{} {hint}", crate::error::API_HASH_MISSING))?;
     let creds = Credentials {
         api_id,
         api_hash: secrecy::SecretString::from(api_hash),
@@ -451,7 +462,7 @@ pub(crate) fn app_dir_is_per_user_from_env(
 fn parse_api_id(env: &std::collections::HashMap<String, String>) -> anyhow::Result<i32> {
     let api_id = env
         .get("TELE_API_ID")
-        .ok_or_else(|| anyhow::anyhow!("{} (see .env.example)", crate::error::API_ID_MISSING))?;
+        .ok_or_else(|| anyhow::anyhow!("{}", crate::error::API_ID_MISSING))?;
     let api_id = api_id
         .trim()
         .parse::<i32>()
