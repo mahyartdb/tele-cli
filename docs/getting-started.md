@@ -67,13 +67,25 @@ tele account add --name work
 This registers the account entry in config.toml (no prompt). Then login, which requires the phone number up front (`--phone` or `TELE_PHONE`; there is no interactive phone prompt) and prompts for the login code:
 
 ```bash
-# Code login (SMS); prefer TELE_PHONE over --phone so the number stays
-# out of shell history and process listings
+# Linux/macOS; prefer TELE_PHONE over --phone so the number stays out of
+# shell history and process listings
 TELE_PHONE=+15551234567 tele account login --name work --method code
 
-# QR login
+# Windows (PowerShell)
+$env:TELE_PHONE="+15551234567"; tele account login --name work --method code
+
+# QR login (no phone number needed)
 tele account login --name work --method qr
 ```
+
+Without a terminal (script, agent, CI) request the code in one step and redeem it in the next; `--stage begin` needs the phone the same way:
+
+```bash
+tele account login --name work --method code --stage begin
+tele account login --name work --stage code --code 12345
+```
+
+`--code` requires `--stage code` and takes the digits Telegram sent. On an account with two-step verification the password is still read from the terminal.
 
 ## Step 5: Start using tele
 
@@ -188,7 +200,13 @@ Running `tele listen` / `tele serve` for long stretches: they are foreground pro
 
 ### "auth required"
 
-Run `tele account login --name NAME` to re-authenticate.
+Re-authenticate the account. Code login needs the phone up front, so pass it through `TELE_PHONE` (or use `--method qr`, which needs no number):
+
+```bash
+TELE_PHONE=+15551234567 tele account login --name NAME
+# PowerShell: $env:TELE_PHONE="+15551234567"; tele account login --name NAME
+# No terminal: tele account login --name NAME --method code --stage begin
+```
 
 ### "FLOOD_WAIT"
 

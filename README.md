@@ -47,22 +47,46 @@ tele completions fish > ~/.config/fish/completions/tele.fish
 
 ## Quick start
 
-**1. Get API credentials.** Create an app at [my.telegram.org](https://my.telegram.org) and save your `api_id` and `api_hash` to the config directory (`~/.config/tele` on Linux/macOS, `%APPDATA%\tele` on Windows):
+**1. Get API credentials.** Create an app at [my.telegram.org](https://my.telegram.org) and save your `api_id` and `api_hash` to the config directory (`~/.config/tele` on Linux/macOS, `%APPDATA%\tele` on Windows).
+
+Linux/macOS:
 
 ```bash
 mkdir -p ~/.config/tele
-echo 'TELE_API_ID=1234567' > ~/.config/tele/.env
-echo 'TELE_API_HASH=YOUR_API_HASH_HERE' >> ~/.config/tele/.env
+printf 'TELE_API_ID=1234567\nTELE_API_HASH=YOUR_API_HASH_HERE\n' > ~/.config/tele/.env
 chmod 600 ~/.config/tele/.env
 ```
 
-`tele` tightens `.env` to owner-only on every credentials load, but set `0600` yourself too, and never commit the file. Use your real values from [my.telegram.org](https://my.telegram.org); the placeholders above are not valid.
+Windows (PowerShell):
+
+```powershell
+New-Item -ItemType Directory -Force "$env:APPDATA\tele" | Out-Null
+Set-Content "$env:APPDATA\tele\.env" "TELE_API_ID=1234567`nTELE_API_HASH=YOUR_API_HASH_HERE"
+```
+
+`tele` tightens `.env` to owner-only on every credentials load, and never commit the file. Use your real values from [my.telegram.org](https://my.telegram.org); the placeholders above are not valid. On any platform, `tele wizard` asks for the values and writes the file for you.
 
 **2. Add and log in an account.** `account login` prompts for the login code, or use `--method qr`:
+
+Linux/macOS:
 
 ```bash
 tele account add --name work
 TELE_PHONE=+15551234567 tele account login --name work --method code
+```
+
+Windows (PowerShell):
+
+```powershell
+tele account add --name work
+$env:TELE_PHONE="+15551234567"; tele account login --name work --method code
+```
+
+No terminal (script, agent, CI)? Request the code, then redeem it in a second step:
+
+```bash
+tele account login --name work --method code --stage begin
+tele account login --name work --stage code --code 12345
 ```
 
 Pass the phone number through `TELE_PHONE` (login prompts for the code, not the number — there is no phone prompt): `--phone` works but lands in shell history and process listings, so scripts must prefer the environment variable.
@@ -70,10 +94,12 @@ Pass the phone number through `TELE_PHONE` (login prompts for the code, not the 
 **3. Use it.**
 
 ```bash
-tele msg send --chat me --text "hello from tele"   # send yourself a message
-tele dialog list                                    # recent chats
-tele msg send --chat me --text "test" --dry-run     # preview, no network
+tele msg send --account NAME --chat me --text "hello from tele"   # send yourself a message
+tele dialog list                                                   # recent chats
+tele msg send --account NAME --chat me --text "test" --dry-run     # preview, no network
 ```
+
+`NAME` is the account you logged in (`tele account list`). Every mutating command needs `--account NAME` or `--tag TAG`, so a script can never send from the wrong account; read-only commands run on every session when omitted.
 
 Full walkthrough in [docs/getting-started.md](docs/getting-started.md). Usage recipes in [docs/examples.md](docs/examples.md).
 
@@ -83,7 +109,7 @@ Full walkthrough in [docs/getting-started.md](docs/getting-started.md). Usage re
 
 ## What you get
 
-- **20 command groups**: accounts, messages, chats, dialogs, forum topics, contacts, profile, privacy, stories, stickers, takeout, cache, listen, serve, mcp, raw, doctor, wizard, skill, completions. Run `tele --help` for every command and flag.
+- **20 command groups**: account, msg, chat, dialog, topic, contact, profile, privacy, story, sticker, takeout, cache, listen, serve, mcp, raw, doctor, wizard, skill, completions. Run `tele --help` for every command and flag.
 - **Multi-account**: named sessions, tags, parallel fan-out (`--parallel 1-32`) with per-account rate limiting and FloodWait handling.
 - **Machine output**: every command supports `--json` and `--jsonl` with a stable envelope. `tele listen` streams events as JSONL.
 - **MCP server**: `tele mcp` exposes 93 tools for Claude, Cursor, and any MCP client.
