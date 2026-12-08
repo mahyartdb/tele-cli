@@ -136,7 +136,7 @@ pub(crate) fn load_pending_under(
 ) -> TeleResult<Option<PendingLogin>> {
     load_pending_generic(base, &login_pending_file(name), |e| {
         TeleError::Other(format!(
-            "pending login state for {name} is corrupt ({e}); run tele account login --stage begin again"
+            "pending login state for {name} is corrupt ({e}); run tele account login --name {name} --stage begin again"
         ))
     })
 }
@@ -500,19 +500,19 @@ pub(crate) async fn staged_code_flow(
             }
             StagedSignIn::InvalidCode => {
                 if attempt >= MAX_CODE_ATTEMPTS {
-                    return Err(TeleError::Usage(
-                        "invalid code: attempts exhausted; re-run tele account login --stage code (or --stage begin if the code expired)"
-                            .to_string(),
-                    ));
+                    return Err(TeleError::Usage(format!(
+                        "invalid code: attempts exhausted; re-run tele account login --name {} --stage code (or --stage begin if the code expired)",
+                        pending.account
+                    )));
                 }
                 log_line("warn", "invalid code; try again");
             }
             StagedSignIn::CodeExpired => {
                 let _ = remove_pending(&pending.account);
-                return Err(TeleError::Auth(
-                    "login code expired; discarded pending state; re-run tele account login --stage begin"
-                        .to_string(),
-                ));
+                return Err(TeleError::Auth(format!(
+                    "login code expired; discarded pending state; re-run tele account login --name {} --stage begin",
+                    pending.account
+                )));
             }
             StagedSignIn::SignUpRequired => {
                 return Err(TeleError::Usage(

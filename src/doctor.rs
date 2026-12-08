@@ -100,6 +100,14 @@ fn is_lock_held(path: &std::path::Path) -> bool {
     }
 }
 
+/// A re-login command that runs as printed. The name is a flag, never a
+/// positional, and code login needs the phone via TELE_PHONE.
+fn login_hint(name: &str) -> String {
+    format!(
+        "run tele account login --name {name} --method qr (or --method code with TELE_PHONE set)"
+    )
+}
+
 async fn session_check(dir: &std::path::Path, name: &str) -> Check {
     let session_name = format!("session:{name}");
     let path = dir.join("sessions").join(format!("{name}.session"));
@@ -107,7 +115,7 @@ async fn session_check(dir: &std::path::Path, name: &str) -> Check {
         return Check {
             name: session_name,
             ok: false,
-            detail: format!("missing: run tele account login {name}"),
+            detail: format!("missing: {}", login_hint(name)),
         };
     }
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -115,7 +123,7 @@ async fn session_check(dir: &std::path::Path, name: &str) -> Check {
         return Check {
             name: session_name,
             ok: false,
-            detail: "empty file: run tele account login again".to_string(),
+            detail: format!("empty file: {}", login_hint(name)),
         };
     }
     if is_private(&path) == Some(false) {
@@ -133,12 +141,9 @@ async fn session_check(dir: &std::path::Path, name: &str) -> Check {
         Ok(true) => (true, detail),
         Ok(false) => (
             false,
-            "present but not logged in: run tele account login again".to_string(),
+            format!("present but not logged in: {}", login_hint(name)),
         ),
-        Err(_) => (
-            false,
-            format!("{detail}; unreadable: run tele account login again"),
-        ),
+        Err(_) => (false, format!("{detail}; unreadable: {}", login_hint(name))),
     };
     Check {
         name: session_name,
@@ -411,7 +416,18 @@ mod tests {
         let fixture = session_fixture("sess");
         let check = session_check(&fixture.dir, "work").await;
         assert!(!check.ok);
-        assert!(check.detail.contains("tele account login work"));
+        // The hint must be a command that runs: `tele account login work`
+        // is a clap error (the name is a flag, not a positional).
+        assert!(
+            check.detail.contains("tele account login --name work"),
+            "{}",
+            check.detail
+        );
+        assert!(
+            !check.detail.contains("login work"),
+            "positional name is not accepted: {}",
+            check.detail
+        );
     }
 
     #[tokio::test]

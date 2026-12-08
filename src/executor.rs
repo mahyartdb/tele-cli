@@ -318,7 +318,7 @@ fn select_from(
         for missing in tagged.difference(sessions) {
             crate::output::log_line(
                 "warn",
-                &format!("tag {tag}: account {missing} has no session file yet; skipping (run `tele account login {missing}`)"),
+                &format!("tag {tag}: account {missing} has no session file yet; skipping (run `tele account login --name {missing} --method qr`)"),
             );
         }
         selected.extend(tagged.intersection(sessions).cloned());
