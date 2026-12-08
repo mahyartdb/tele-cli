@@ -111,6 +111,9 @@ pub(crate) async fn login(args: &LoginArgs, flags: &GlobalFlags) -> TeleResult<i
         {
             log_line("warn", message);
         }
+        if let Some(message) = argv_code_warning(args.code.as_deref()) {
+            log_line("warn", message);
+        }
         if flags.dry_run {
             log_line("info", "[dry-run] would run staged login");
             let would = format!(
@@ -138,6 +141,18 @@ pub(crate) async fn login(args: &LoginArgs, flags: &GlobalFlags) -> TeleResult<i
             flags,
             &dry_run_envelope(&args.name, &would, &flags.command),
         );
+    }
+    if args.method == "qr"
+        && !qr_can_be_shown(
+            args.show_token,
+            flags.quiet,
+            std::io::stderr().is_terminal(),
+        )
+    {
+        return Err(TeleError::Usage(
+            "QR login cannot display anything: stderr is not a terminal (or --quiet is set) and --show-token is absent. Re-run in a terminal, without --quiet, or with --show-token to print the login URI"
+                .to_string(),
+        ));
     }
     let credentials = creds()?;
     ensure_account_config_entry(&args.name, flags.config_path.as_deref())?;
@@ -425,10 +440,9 @@ pub(crate) async fn sign_in_with_retries(
             }
             Err(grammers_client::SignInError::InvalidCode) => {
                 if attempt >= MAX_CODE_ATTEMPTS {
-                    return Err(TeleError::Usage(
-                        "invalid code: attempts exhausted; run tele account login again to request a new code"
-                            .to_string(),
-                    ));
+                    return Err(TeleError::Usage(format!(
+                        "invalid code: attempts exhausted; run tele account login --name {account_name} again to request a new code"
+                    )));
                 }
                 log_line("warn", "invalid code; try again");
             }
@@ -572,6 +586,12 @@ pub(crate) fn argv_phone_warning(
     })
 }
 
+pub(crate) fn argv_code_warning(code: Option<&str>) -> Option<&'static str> {
+    code.filter(|code| !code.trim().is_empty()).map(|_| {
+        "--code is visible in process listings and shell history; on a shared or logged host drop it and type the code at the stdin prompt"
+    })
+}
+
 pub(crate) fn prompt_line(
     prompt: &str,
     reader: &mut impl std::io::BufRead,
@@ -699,4 +719,12 @@ pub(crate) fn render_qr(uri: &str, show_token: bool, quiet: bool) {
 
 pub(crate) fn should_print_token(show_token: bool, stderr_is_terminal: bool) -> bool {
     show_token || stderr_is_terminal
+}
+
+/// True when the run could still show the QR to the user at some point:
+/// on a terminal, or by printing the login URI under --show-token.
+/// Otherwise qr_login would poll until its deadline for a code it never
+/// displayed.
+pub(crate) fn qr_can_be_shown(show_token: bool, quiet: bool, stderr_is_terminal: bool) -> bool {
+    show_token || (stderr_is_terminal && !quiet)
 }
