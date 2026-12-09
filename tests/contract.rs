@@ -3585,12 +3585,11 @@ fn doctor_is_healthy_with_config_env_and_session() {
         .filter(|c| c["ok"] == serde_json::json!(false))
         .map(|c| c["check"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        failing,
-        vec!["session:work"],
-        "checks: {checks:?}{}",
-        fixture_acl_diagnostics(&dir)
-    );
+    let expected = vec!["session:work"];
+    if failing != expected {
+        let diagnostics = fixture_acl_diagnostics(&dir);
+        assert_eq!(failing, expected, "checks: {checks:?}{diagnostics}");
+    }
     assert_eq!(
         v["results"][0]["data"]["failed"],
         serde_json::json!(failing.len())
