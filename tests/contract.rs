@@ -7,6 +7,39 @@ fn tele() -> Command {
     Command::new(env!("CARGO_BIN_EXE_tele"))
 }
 
+/// Names the identity and the on-disk DACL a permission fixture produced, so a
+/// runner that judges the file public says which principal and which mask it saw.
+#[cfg(windows)]
+fn fixture_acl_diagnostics(dir: &Path) -> String {
+    let mut text = String::new();
+    for (label, args) in [
+        ("whoami /user", vec!["/user", "/fo", "list"]),
+        ("whoami /groups", vec!["/groups", "/fo", "list"]),
+    ] {
+        if let Ok(out) = Command::new("whoami").args(&args).output() {
+            text.push_str(&format!(
+                "\n--- {label} ---\n{}",
+                String::from_utf8_lossy(&out.stdout)
+            ));
+        }
+    }
+    for name in [".env", r"sessions\work.session"] {
+        if let Ok(out) = Command::new("icacls").arg(dir.join(name)).output() {
+            text.push_str(&format!(
+                "--- icacls {name} ---\n{}",
+                String::from_utf8_lossy(&out.stdout)
+            ));
+        }
+    }
+    text.push_str(&format!("USERNAME={:?}\n", std::env::var("USERNAME")));
+    text
+}
+
+#[cfg(not(windows))]
+fn fixture_acl_diagnostics(_dir: &Path) -> String {
+    String::new()
+}
+
 static CONTRACT_APPDIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn isolated_appdir(tag: &str) -> PathBuf {
@@ -3552,7 +3585,11 @@ fn doctor_is_healthy_with_config_env_and_session() {
         .filter(|c| c["ok"] == serde_json::json!(false))
         .map(|c| c["check"].as_str().unwrap())
         .collect();
-    assert_eq!(failing, vec!["session:work"], "checks: {checks:?}");
+    let expected = vec!["session:work"];
+    if failing != expected {
+        let diagnostics = fixture_acl_diagnostics(&dir);
+        assert_eq!(failing, expected, "checks: {checks:?}{diagnostics}");
+    }
     assert_eq!(
         v["results"][0]["data"]["failed"],
         serde_json::json!(failing.len())

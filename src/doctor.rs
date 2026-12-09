@@ -49,7 +49,7 @@ fn is_private(path: &std::path::Path) -> Option<bool> {
 
 #[cfg(windows)]
 fn is_private(path: &std::path::Path) -> Option<bool> {
-    crate::fs_util::file_is_owner_only(path).ok()
+    crate::fs_util::file_is_private_to_non_privileged(path).ok()
 }
 
 #[cfg(not(any(unix, windows)))]
