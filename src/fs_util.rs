@@ -497,10 +497,155 @@ fn dacl_is_owner_only(path: &Path, inheritable: bool) -> std::io::Result<bool> {
     Ok(owner_only)
 }
 
+/// Well-known trustees that can read any file regardless of its DACL, as
+/// root does on unix: SYSTEM and BUILTIN\Administrators.
 #[cfg(windows)]
-pub(crate) fn file_is_owner_only(path: &Path) -> std::io::Result<bool> {
-    dacl_is_owner_only(path, false)
+fn privileged_reader_sids() -> std::io::Result<Vec<Vec<u8>>> {
+    use windows::Win32::Security::{
+        CreateWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid, PSID,
+    };
+
+    [WinLocalSystemSid, WinBuiltinAdministratorsSid]
+        .into_iter()
+        .map(|kind| {
+            let mut sid = vec![0u8; SECURITY_MAX_SID_SIZE];
+            let mut len = sid.len() as u32;
+            // SAFETY: `sid` has SECURITY_MAX_SID_SIZE bytes and `len` starts
+            // at that capacity, so CreateWellKnownSid cannot overrun it and
+            // reports the real length back through `len`. The later truncate
+            // only shrinks, so the buffer never moves.
+            unsafe { CreateWellKnownSid(kind, None, PSID(sid.as_mut_ptr() as *mut _), &mut len) }
+                .map_err(|e| std::io::Error::other(format!("CreateWellKnownSid failed: {e}")))?;
+            if len as usize > sid.len() {
+                return Err(std::io::Error::other(
+                    "CreateWellKnownSid reported a SID longer than its buffer",
+                ));
+            }
+            sid.truncate(len as usize);
+            Ok(sid)
+        })
+        .collect()
 }
+
+/// Whether no principal other than the current user and the always-privileged
+/// ones is granted access. The writer's `dacl_is_owner_only` asks for the
+/// exact canonical shape instead; this is the question doctor asks, and it
+/// matches the unix check, which cannot see root.
+#[cfg(windows)]
+pub(crate) fn file_is_private_to_non_privileged(path: &Path) -> std::io::Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{LocalFree, HLOCAL, WIN32_ERROR};
+    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows::Win32::Security::{
+        GetAce, GetLengthSid, GetSecurityDescriptorControl, IsValidSid, ACCESS_ALLOWED_ACE,
+        ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    };
+
+    // The ACE type constants live in Win32::System::SystemServices, which is
+    // not among this crate's enabled windows features.
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+
+    let owner_sid = current_user_sid()?;
+    let mut allowed_sids = vec![owner_sid.to_vec()];
+    allowed_sids.extend(privileged_reader_sids()?);
+    let path_wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+
+    // SAFETY: `path_wide` is NUL-terminated and alive for the call; `dacl` and
+    // `descriptor` are out-parameters that the API fills in; the returned
+    // descriptor is freed exactly once below, after the pointers into it are
+    // no longer used.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            PCWSTR(path_wide.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut dacl),
+            None,
+            &mut descriptor,
+        )
+    };
+    if status != WIN32_ERROR(0) {
+        return Err(std::io::Error::other(format!(
+            "GetNamedSecurityInfoW failed: {}",
+            status.0
+        )));
+    }
+
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    let protected =
+        unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) }
+            .is_ok_and(|_| control & SE_DACL_PROTECTED.0 != 0);
+    let mut owner_allowed = false;
+    let mut exposed = !protected || dacl.is_null();
+
+    if !exposed {
+        // SAFETY: `dacl` is non-null and points into `descriptor`, so every
+        // ACE GetAce returns stays valid until the descriptor is freed below.
+        unsafe {
+            for index in 0..(*dacl).AceCount {
+                let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                if GetAce(dacl, u32::from(index), &mut ace).is_err() {
+                    exposed = true;
+                    break;
+                }
+                let header = std::ptr::read_unaligned(ace as *const ACE_HEADER);
+                if header.AceType == ACCESS_DENIED_ACE_TYPE {
+                    continue;
+                }
+                // Object and callback ACEs carry a different body, so their
+                // trustee cannot be read where an ACCESS_ALLOWED_ACE keeps
+                // its SID. Fail closed.
+                if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                    exposed = true;
+                    break;
+                }
+                // SAFETY: a type-0 ACE is an ACCESS_ALLOWED_ACE, whose SID
+                // starts at the struct's SidStart offset.
+                let ace_sid = PSID(
+                    (ace as *const u8).add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
+                        as *mut _,
+                );
+                let sid_len = if IsValidSid(ace_sid).as_bool() {
+                    GetLengthSid(ace_sid) as usize
+                } else {
+                    exposed = true;
+                    break;
+                };
+                // SAFETY: IsValidSid succeeded and `len` is the SID's own
+                // declared length, so this reads exactly the ACE's SID.
+                let sid = std::slice::from_raw_parts(ace_sid.0 as *const u8, sid_len);
+                if !allowed_sids.iter().any(|known| known == sid) {
+                    exposed = true;
+                    break;
+                }
+                owner_allowed |= sid == owner_sid;
+            }
+        }
+    }
+
+    // SAFETY: `descriptor` came from GetNamedSecurityInfoW, which allocates
+    // with LocalAlloc, so LocalFree releases it; no pointer into it is used
+    // after.
+    unsafe {
+        let _ = LocalFree(HLOCAL(descriptor.0));
+    }
+
+    Ok(!exposed && owner_allowed)
+}
+
+#[cfg(windows)]
+const SECURITY_MAX_SID_SIZE: usize = 68;
 
 #[cfg(windows)]
 fn set_user_only_dacl(path: &Path, inheritable: bool) -> std::io::Result<()> {
@@ -828,8 +973,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Replaces the file's DACL with one protected full-access ACE per SID.
     #[cfg(windows)]
-    fn grant_everyone_full_access(path: &Path) {
+    fn grant_full_access(path: &Path, sids: &[&[u8]]) {
         use std::os::windows::ffi::OsStrExt;
         use windows::core::PWSTR;
         use windows::Win32::Foundation::{LocalFree, HLOCAL, WIN32_ERROR};
@@ -842,27 +988,32 @@ mod tests {
         };
         use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
 
-        // S-1-1-0 (Everyone) as a self-relative SID.
-        let everyone: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
-        let ea = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: FILE_ALL_ACCESS.0,
-            grfAccessMode: SET_ACCESS,
-            grfInheritance: windows::Win32::Security::ACE_FLAGS(0),
-            Trustee: TRUSTEE_W {
-                pMultipleTrustee: std::ptr::null_mut(),
-                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
-                TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: TRUSTEE_IS_UNKNOWN,
-                ptstrName: PWSTR(everyone.as_ptr() as *mut u16),
-            },
-        };
+        let entries: Vec<EXPLICIT_ACCESS_W> = sids
+            .iter()
+            .map(|sid| EXPLICIT_ACCESS_W {
+                grfAccessPermissions: FILE_ALL_ACCESS.0,
+                grfAccessMode: SET_ACCESS,
+                grfInheritance: windows::Win32::Security::ACE_FLAGS(0),
+                Trustee: TRUSTEE_W {
+                    pMultipleTrustee: std::ptr::null_mut(),
+                    MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_UNKNOWN,
+                    ptstrName: PWSTR(sid.as_ptr() as *mut u16),
+                },
+            })
+            .collect();
         let mut acl: *mut ACL = std::ptr::null_mut();
-        // SAFETY: the trustee SID lives in `everyone` for the whole call and
-        // SetEntriesInAclW copies it into the ACL it allocates; that ACL is
-        // freed exactly once below and is passed to SetNamedSecurityInfoW while
-        // still alive.
+        // SAFETY: every SID outlives the call and SetEntriesInAclW copies each
+        // into the ACL it allocates; that ACL is freed exactly once below and is
+        // passed to SetNamedSecurityInfoW while still alive. A null existing
+        // ACL makes the new list the whole DACL.
         unsafe {
-            assert_eq!(SetEntriesInAclW(Some(&[ea]), None, &mut acl).0, 0);
+            assert_eq!(
+                SetEntriesInAclW(Some(&entries), None, &mut acl).0,
+                0,
+                "every SID must be a valid self-relative SID"
+            );
             let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
             wide.push(0);
             let status = SetNamedSecurityInfoW(
@@ -889,7 +1040,7 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         restrict_file_private(&file).unwrap();
         assert!(dacl_is_owner_only(&file, false).unwrap());
-        grant_everyone_full_access(&file);
+        grant_full_access(&file, &[&[1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]]);
         assert!(
             !dacl_is_owner_only(&file, false).unwrap(),
             "an ACE granted to Everyone is not the owner-only ACL"
@@ -898,6 +1049,94 @@ mod tests {
         restrict_file_private(&file).unwrap();
         assert_eq!(permission_write_count(&file), before + 1);
         assert!(dacl_is_owner_only(&file, false).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn doctor_private_accepts_owner_with_system_and_administrators() {
+        let dir = temp_path("acl-privileged");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secret.env");
+        std::fs::write(&file, b"x").unwrap();
+        restrict_file_private(&file).unwrap();
+        let owner = current_user_sid().unwrap();
+        // S-1-5-18 (SYSTEM) and S-1-5-32-544 (BUILTIN\Administrators): the two
+        // ACEs an elevated account's files carry next to the owner.
+        grant_full_access(
+            &file,
+            &[
+                owner,
+                &[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0],
+                &[1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 0x02, 0, 0],
+            ],
+        );
+        assert!(
+            !dacl_is_owner_only(&file, false).unwrap(),
+            "three ACEs are not the single owner ACE the writer checks for"
+        );
+        assert!(
+            file_is_private_to_non_privileged(&file).unwrap(),
+            "SYSTEM and Administrators read every file regardless of its DACL"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn doctor_private_rejects_everyone_and_other_users() {
+        let dir = temp_path("acl-everyone");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secret.env");
+        std::fs::write(&file, b"x").unwrap();
+        restrict_file_private(&file).unwrap();
+        grant_full_access(
+            &file,
+            &[
+                current_user_sid().unwrap(),
+                &[1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+            ],
+        );
+        assert!(
+            !file_is_private_to_non_privileged(&file).unwrap(),
+            "an Everyone ACE exposes the file to every local user"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn doctor_private_rejects_a_dacl_without_the_owner() {
+        let dir = temp_path("acl-no-owner");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secret.env");
+        std::fs::write(&file, b"x").unwrap();
+        restrict_file_private(&file).unwrap();
+        grant_full_access(&file, &[&[1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]]);
+        assert!(
+            !file_is_private_to_non_privileged(&file).unwrap(),
+            "the owner must be able to read its own private file"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn doctor_private_agrees_with_the_strict_check_on_a_canonical_file() {
+        let dir = temp_path("acl-canonical");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.session");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(
+            !file_is_private_to_non_privileged(&file).unwrap(),
+            "a file in a shared directory inherits ACEs for other users"
+        );
+        restrict_file_private(&file).unwrap();
+        assert!(file_is_private_to_non_privileged(&file).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
